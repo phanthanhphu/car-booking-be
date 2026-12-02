@@ -1,0 +1,69 @@
+server:
+  port: ${SERVER_PORT:8085}
+
+spring:
+  data:
+    mongodb:
+      # Gradle/IntelliJ default: independent Car Booking database.
+      # Set MONGODB_URI when MongoDB runs on a different machine.
+      uri: ${MONGODB_URI:mongodb://localhost:27017}
+      database: ${MONGODB_DATABASE:car_booking}
+      # Do not create indexes/collections for inherited Meeting Room documents.
+      # CarMongoDatabaseInitializer registers indexes only for Car Booking and shared auth/mail entities.
+      auto-index-creation: false
+
+app:
+  # Optional for local development: TokenService will generate an in-memory 256-bit key.
+  # Required when SPRING_PROFILES_ACTIVE=prod or production.
+  # For shared/multi-instance deployments, always configure a persistent key.
+  jwt-secret: ${APP_JWT_SECRET:}
+  jwt-expiration-minutes: 480
+  # Required only when the initial admin account does not exist. Never resets existing credentials.
+  bootstrap-admin-password: ${APP_BOOTSTRAP_ADMIN_PASSWORD:}
+  time-zone: Asia/Ho_Chi_Minh
+
+  # Active Directory / Domain login. Defaults mirror the supplied portal source.
+  ldap:
+    enabled: ${LDAP_ENABLED:true}
+    urls: ${LDAP_URLS:ldaps://VN-DC2.youngonevn.com:636}
+    base-dn: ${LDAP_BASE_DN:DC=youngonevn,DC=com}
+    domain: ${LDAP_DOMAIN:youngonevn.com}
+    netbios-domain: ${LDAP_NETBIOS_DOMAIN:YOUNGONEVN}
+    authentication-mode: ${LDAP_AUTHENTICATION_MODE:KERBEROS_GSSAPI}
+    bare-username-bind-format: ${LDAP_BARE_USERNAME_BIND_FORMAT:NETBIOS}
+    connect-timeout-ms: ${LDAP_CONNECT_TIMEOUT_MS:5000}
+    read-timeout-ms: ${LDAP_READ_TIMEOUT_MS:7000}
+    trust:
+      enabled: ${LDAP_TRUST_ENABLED:true}
+      use-jvm-default: ${LDAP_TRUST_USE_JVM_DEFAULT:true}
+      use-windows-root: ${LDAP_TRUST_USE_WINDOWS_ROOT:true}
+      certificate-locations: ${LDAP_TRUST_CERTIFICATE_LOCATIONS:}
+  kerberos:
+    realm: ${KERBEROS_REALM:YOUNGONEVN.COM}
+    kdc: ${KERBEROS_KDC:VN-DC2.youngonevn.com}
+    ldap-qop: ${KERBEROS_LDAP_QOP:auth}
+    debug: ${KERBEROS_DEBUG:false}
+  mail:
+    tls:
+      # Reuse LDAPS trust (JVM + Windows ROOT + configured certificate files) for
+      # SMTP STARTTLS and direct SSL. No trust-all; hostname verification stays on.
+      # If the SMTP issuer isn't covered by these CAs, ask IT to supply it via
+      # LDAP_TRUST_CERTIFICATE_LOCATIONS (or a verified JVM truststore).
+      use-domain-trust: ${MAIL_TLS_USE_DOMAIN_TRUST:true}
+    # Optional external key protecting SMTP credentials. If blank, a private key is
+    # generated once at ~/.meeting-room-booking/smtp-credentials.key; BACK UP that file.
+    # Verified company SMTP: pop3.youngonevn.com:30475 with STARTTLS + AUTH.
+    # Override with MAIL_SMTP_HOST, MAIL_SMTP_PORT, MAIL_SMTP_SECURITY (STARTTLS/SSL_TLS).
+    # Never allow plaintext SMTP credentials; verify TLS support with IT.
+    # Car Booking uses plain HTML approval/assignment notices; no Outlook calendar attachment.
+    credentials-key: ${MAIL_CREDENTIALS_KEY:}
+    # Site-specific fallback for the current Youngone intranet deployment.
+    # Override MAIL_APP_URL or save the actual frontend URL in Email Management.
+    base-url: ${MAIL_APP_URL:http://10.232.132.59:3005}
+    poll-interval-ms: ${MAIL_POLL_INTERVAL_MS:10000}
+  booking:
+    business-start: "07:00"
+    business-end: "18:00"
+    min-duration-minutes: 15
+    max-duration-minutes: 660
+    max-advance-days: 90

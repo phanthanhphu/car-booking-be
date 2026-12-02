@@ -1,0 +1,5 @@
+package org.bsl.carbooking.car;
+public enum CarBookingStatus {
+    PENDING_APPROVAL, REJECTED, APPROVED, PENDING_ASSIGNMENT,
+    ASSIGNED, IN_PROGRESS, COMPLETED, UNABLE_TO_ASSIGN, CANCELLED
+}
