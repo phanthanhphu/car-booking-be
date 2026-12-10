@@ -33,5 +33,6 @@ public class EmployeeDirectoryController {
     @PutMapping("/admin/users/approvers") @PreAuthorize("hasRole('ADMIN')") public List<Employee> changeApproval(@RequestBody EmployeeDirectoryService.ApprovalChange input){return directory.changeApproval(input);}
     @GetMapping("/employees/passenger-search") @PreAuthorize("isAuthenticated()") public List<EmployeeDirectoryService.PassengerOption> passengerSearch(@RequestParam(name="q",defaultValue="") String q){auth.current();return directory.passengerSearch(q);}
     @GetMapping("/employees/passenger-me") @PreAuthorize("isAuthenticated()") public EmployeeDirectoryService.PassengerOption passengerMe(){return directory.passengerMe(auth.current());}
-    @GetMapping("/employees/manager-search") @PreAuthorize("isAuthenticated()") public List<Employee> search(@RequestParam(name="q",defaultValue="") String q){return directory.search(q,auth.current());}
+    public record ManagerOption(String email,String fullName,String department,String company) {}
+    @GetMapping("/employees/manager-search") @PreAuthorize("isAuthenticated()") public List<ManagerOption> search(@RequestParam(name="q",defaultValue="") String q){return directory.search(q,auth.current()).stream().map(e->new ManagerOption(e.email(),e.fullName(),e.department(),e.company())).toList();}
 }

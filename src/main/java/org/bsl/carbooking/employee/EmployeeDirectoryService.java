@@ -60,8 +60,20 @@ public class EmployeeDirectoryService {
     }
     private boolean eligible(Employee e){return e.approvalGranted()&&hasEligibleAccount(e.email());}
     public boolean isSelectableApprover(String email){Employee e=lookup(email);return e!=null&&eligible(e);}
-    public void requireManager(String email,User actor){Employee e=lookup(email);if(e==null||!eligible(e))throw AppException.badRequest("DIRECTORY_MANAGER_REQUIRED","Select an active employee with request approval permission.");if(normalize(actor.getEmail()).equals(e.email()))throw AppException.badRequest("SELF_APPROVAL","Requester cannot approve their own request.");}
-    public List<Employee> search(String query,User actor){String q=normalize(query);if(q.length()<2||q.length()>150)return List.of();Pattern p=Pattern.compile(Pattern.quote(q),Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);Query filter=new Query(new Criteria().andOperator(Criteria.where("_id").ne(normalize(actor.getEmail())),Criteria.where("approvalOverride").is("ALLOW"),Criteria.where("resigned").ne(true),new Criteria().orOperator(Criteria.where("_id").regex(p),Criteria.where("fullName").regex(p),Criteria.where("department").regex(p)))).with(Sort.by("fullName","email"));return mongo.find(filter,Employee.class).stream().filter(this::eligible).limit(20).toList();}
+    public void requireManager(String email,User actor){Employee e=lookup(email);if(e==null||!eligible(e))throw AppException.badRequest("DIRECTORY_MANAGER_REQUIRED","This person is not currently on the approver list. Please contact Admin for assistance.");if(normalize(actor.getEmail()).equals(e.email()))throw AppException.badRequest("SELF_APPROVAL","Requester cannot approve their own request.");}
+    public List<Employee> search(String query,User actor){
+        String q=normalize(query);if(q.length()>150)return List.of();
+        List<Criteria> conditions=new ArrayList<>();
+        conditions.add(Criteria.where("_id").ne(normalize(actor.getEmail())));
+        conditions.add(Criteria.where("approvalOverride").is("ALLOW"));
+        conditions.add(Criteria.where("resigned").ne(true));
+        if(!q.isEmpty()){
+            Pattern p=Pattern.compile(Pattern.quote(q),Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE);
+            conditions.add(new Criteria().orOperator(Criteria.where("_id").regex(p),Criteria.where("fullName").regex(p),Criteria.where("department").regex(p)));
+        }
+        Query filter=new Query(new Criteria().andOperator(conditions.toArray(new Criteria[0]))).with(Sort.by("fullName","email"));
+        return mongo.find(filter,Employee.class).stream().filter(this::eligible).toList();
+    }
     public synchronized Employee create(Input input){Employee e=validate(input);if(repo.existsById(e.email()))throw AppException.conflict("EMPLOYEE_EXISTS","Employee email already exists.");Employee saved=repo.insert(e);socket.publish("USER_CHANGED");return saved;}
     public synchronized Employee update(String email,Input input){String id=normalize(email);if(!repo.existsById(id))throw AppException.notFound("Employee not found.");Employee e=validate(input);if(!id.equals(e.email()))throw AppException.badRequest("EMPLOYEE_EMAIL_IMMUTABLE","Email is the employee key. Add a new record to change it.");Employee previous=lookup(id);if(previous==null||!previous.active())throw AppException.notFound("Employee not found.");Employee saved=repo.save(e.withOverride(previous.approvalOverride()).withEmployeeId(input.employeeId()==null?previous.employeeId():e.employeeId()));socket.publish("USER_CHANGED");return saved;}
     public synchronized void delete(String email){repo.deleteById(normalize(email));socket.publish("USER_CHANGED");}

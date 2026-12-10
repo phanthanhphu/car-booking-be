@@ -8,6 +8,8 @@ import org.bsl.carbooking.model.Role;
 import org.bsl.carbooking.model.User;
 import org.bsl.carbooking.repository.UserRepository;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
+import org.mockito.ArgumentCaptor;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -20,7 +22,8 @@ class EmployeeDirectoryServiceTest {
     final EmployeeRepository repo=mock(EmployeeRepository.class);
     final UserRepository users=mock(UserRepository.class);
     final AppSocketPublisher socket=mock(AppSocketPublisher.class);
-    final EmployeeDirectoryService service=new EmployeeDirectoryService(repo,users,mock(MongoTemplate.class),socket);
+    final MongoTemplate mongo=mock(MongoTemplate.class);
+    final EmployeeDirectoryService service=new EmployeeDirectoryService(repo,users,mongo,socket);
     static String row(int n,String... values){StringBuilder s=new StringBuilder("<row r=\""+n+"\">");for(int i=0;i<values.length;i++)s.append("<c r=\"").append((char)('A'+i)).append(n).append("\" t=\"inlineStr\"><is><t>").append(values[i]).append("</t></is></c>");return s.append("</row>").toString();}
     static InputStream workbook(String... rows)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream();try(ZipOutputStream z=new ZipOutputStream(out)){
@@ -49,6 +52,28 @@ class EmployeeDirectoryServiceTest {
         manager.setEnabled(true);manager.setRole(Role.VIEWER);assertThrows(AppException.class,()->service.requireManager(employee.email(),actor));
         manager.setRole(Role.USER);when(repo.findById(employee.email())).thenReturn(Optional.of(employee.withOverride(null)));
         assertThrows(AppException.class,()->service.requireManager(employee.email(),actor));
+    }
+    @Test void emptySearchListsAllEligibleApproversAndDoesNotLimitToTwenty(){
+        User actor=account("requester@youngonevn.com");
+        List<Employee> allowed=new ArrayList<>();
+        for(int i=0;i<25;i++){
+            Employee e=new Employee("m"+i+"@youngonevn.com","Manager "+i,"Manager","BSL","IT").withOverride("ALLOW");
+            allowed.add(e);when(users.findByEmailIgnoreCase(e.email())).thenReturn(Optional.of(account(e.email())));
+        }
+        Employee disabled=new Employee("disabled@youngonevn.com","Disabled","Manager","BSL","IT").withOverride("ALLOW");
+        User inactive=account(disabled.email());inactive.setEnabled(false);when(users.findByEmailIgnoreCase(disabled.email())).thenReturn(Optional.of(inactive));
+        List<Employee> rows=new ArrayList<>(allowed);rows.add(disabled);rows.add(new Employee("denied@youngonevn.com","Denied","Manager","BSL","IT").withOverride("DENY"));
+        when(mongo.find(any(Query.class),eq(Employee.class))).thenReturn(rows);
+        assertEquals(allowed,service.search("",actor));
+        ArgumentCaptor<Query> captor=ArgumentCaptor.forClass(Query.class);verify(mongo).find(captor.capture(),eq(Employee.class));
+        String query=captor.getValue().getQueryObject().toJson();
+        assertTrue(query.contains(actor.getEmail()));assertTrue(query.contains("ALLOW"));assertTrue(query.contains("resigned"));
+        assertFalse(query.contains("$regex"));assertEquals(0,captor.getValue().getLimit());
+    }
+    @Test void unknownApproverReturnsContactAdminMessage(){
+        User actor=account("requester@youngonevn.com");
+        AppException ex=assertThrows(AppException.class,()->service.requireManager("unknown@youngonevn.com",actor));
+        assertEquals("DIRECTORY_MANAGER_REQUIRED",ex.getCode());assertTrue(ex.getMessage().contains("Please contact Admin"));
     }
     @Test void titleNeverGrantsPermission(){
         for(String title:List.of("Asst.manager","Asst. Manager","Assistant Manager","Sr. Manager","Director","General Manager","Staff","Supervisor","")){
