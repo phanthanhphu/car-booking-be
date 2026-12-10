@@ -138,25 +138,26 @@ public class CarBookingService {
   }
   // Compare actual booking windows (the initial one-hour estimate until dispatch confirms).
   // Adjacent windows are allowed; proposed times are not reserved until accepted.
-  private static final Set<CarBookingStatus> REQUESTER_BUSY = EnumSet.of(
+  private static final List<CarBookingStatus> PASSENGER_BUSY = List.of(
       CarBookingStatus.PENDING_APPROVAL,CarBookingStatus.APPROVED,CarBookingStatus.PENDING_ASSIGNMENT,
       CarBookingStatus.ASSIGNED,CarBookingStatus.IN_PROGRESS);
-  private static AppException requesterConflict(){
-    return AppException.conflict("REQUESTER_TIME_CONFLICT","This requester already has a car request overlapping the selected time. Choose another time.");
+  private static AppException passengerConflict(){
+    return AppException.conflict("PASSENGER_TIME_CONFLICT","A passenger already has a car request overlapping the selected time, or appears more than once. Check the passenger list or choose another time.");
   }
-  private void validateRequesterWindow(String requesterId,LocalDateTime pickup,LocalDateTime end,Set<String> excluded){
-    if(requesterId==null||requesterId.isBlank())return;
-    for(CarBooking other:bookings.findByRequesterIdOrderByCreatedAtDesc(requesterId)){
-      if(excluded.contains(other.id)||!REQUESTER_BUSY.contains(other.status)||other.pickupAt==null||other.returnAt==null)continue;
+  private void validatePassengerWindow(List<PassengerSchedulePolicy.Identity> passengers,LocalDateTime pickup,LocalDateTime end,Set<String> excluded){
+    if(PassengerSchedulePolicy.hasDuplicates(passengers))throw passengerConflict();
+    if(passengers.isEmpty()||pickup==null||end==null||!end.isAfter(pickup))return;
+    for(CarBooking other:bookings.findByStatusInAndPickupAtLessThanAndReturnAtGreaterThanOrderByPickupAtAscIdAsc(PASSENGER_BUSY,end,pickup)){
+      if(excluded.contains(other.id)||!PASSENGER_BUSY.contains(other.status)||other.pickupAt==null||other.returnAt==null)continue;
       // A waiting return with no confirmed/requested pickup is not a reservation.
       if(returnLeg(other)&&other.requestedPickupAt==null&&other.status!=CarBookingStatus.ASSIGNED&&other.status!=CarBookingStatus.IN_PROGRESS)continue;
-      if(pickup.isBefore(other.returnAt)&&other.pickupAt.isBefore(end))throw requesterConflict();
+      if(pickup.isBefore(other.returnAt)&&other.pickupAt.isBefore(end)&&PassengerSchedulePolicy.overlaps(passengers,PassengerSchedulePolicy.identities(other)))throw passengerConflict();
     }
   }
-  private void validateRequesterWindows(List<CarBooking> members,LocalDateTime pickup,LocalDateTime end){
-    Set<String> excluded=new HashSet<>(),requesters=new HashSet<>();
-    for(CarBooking m:members){excluded.add(m.id);if(m.requesterId!=null&&!m.requesterId.isBlank()&&!requesters.add(m.requesterId))throw requesterConflict();}
-    for(String requester:requesters)validateRequesterWindow(requester,pickup,end,excluded);
+  private void validatePassengerWindows(List<CarBooking> members,LocalDateTime pickup,LocalDateTime end){
+    Set<String> excluded=new HashSet<>();List<PassengerSchedulePolicy.Identity> passengers=new ArrayList<>();
+    for(CarBooking m:members){excluded.add(m.id);passengers.addAll(PassengerSchedulePolicy.identities(m));}
+    validatePassengerWindow(passengers,pickup,end,excluded);
   }
   private void setJourneyOptions(CarBooking b,CreateRequest req){
     if(req.preferredReturnAt()!=null && (!Boolean.TRUE.equals(req.roundTrip()) || !req.preferredReturnAt().isAfter(req.pickupAt())))
@@ -235,7 +236,7 @@ public class CarBookingService {
     validateFutureTimes(req.pickupAt(),initialEnd(req));
     validatePassengers(req.passengers());
     var passengerDetails=schedule==null?validatePassengerDetails(req,user.getFullName(),user.getEmail(),user.getDepartment()):null;
-    validateRequesterWindow(user.getId(),req.pickupAt(),initialEnd(req),Set.of());
+    validatePassengerWindow(PassengerSchedulePolicy.identities(passengerDetails,user.getId(),user.getFullName(),user.getEmail(),user.getDepartment()),req.pickupAt(),initialEnd(req),Set.of());
     String managerEmail=ready?null:normalizeManagerEmail(req.managerEmail(),user);
     if(schedule==null&&managerEmail!=null&&employeeDirectory!=null)employeeDirectory.requireManager(managerEmail,user);
     User manager=resolveManager(managerEmail,user);
@@ -290,7 +291,7 @@ public class CarBookingService {
       boolean exempt=!requestPolicy(actor).managerEmailRequired();
       validateFutureTimes(req.pickupAt(),initialEnd(req));validatePassengers(req.passengers());
       var passengerDetails=validatePassengerDetails(req,b.requesterName,b.requesterEmail,b.department);
-      validateRequesterWindow(b.requesterId,req.pickupAt(),initialEnd(req),Set.of(b.id));
+      validatePassengerWindow(PassengerSchedulePolicy.identities(passengerDetails,b.requesterId,b.requesterName,b.requesterEmail,b.department),req.pickupAt(),initialEnd(req),Set.of(b.id));
       String managerEmail=exempt?null:normalizeManagerEmail(req.managerEmail(),actor);
       if(managerEmail!=null&&employeeDirectory!=null)employeeDirectory.requireManager(managerEmail,actor);
       User manager=resolveManager(managerEmail,actor);
@@ -344,7 +345,7 @@ public class CarBookingService {
     if(!material&&b.passengers==req.passengers()&&Objects.equals(b.purpose,purpose)&&Objects.equals(b.passengerDetails,passengerDetails))return b;
     LocalDateTime end=timeChanged?initialEnd(req):b.returnAt;
     validateFutureTimes(req.pickupAt(),end);
-    validateRequesterWindow(b.requesterId,req.pickupAt(),end,Set.of(b.id));
+    validatePassengerWindow(PassengerSchedulePolicy.identities(passengerDetails,b.requesterId,b.requesterName,b.requesterEmail,b.department),req.pickupAt(),end,Set.of(b.id));
     boolean assigned=b.status==CarBookingStatus.ASSIGNED;
     Set<String> previousPassengers=PassengerAccess.recipients(b);
     if(assigned&&material){for(CarBooking m:tripMembers(b,activeBookings()))status(m,CarBookingStatus.ASSIGNED);}
@@ -408,7 +409,7 @@ public class CarBookingService {
         v=vehicle(b.vehicleId);d=driver(b.driverId);validateResources(v,d);
         Set<String> excluded=new HashSet<>();members.forEach(m->excluded.add(m.id));validateSchedule(req.pickupAt(),req.returnAt(),v,d,all,excluded);
       }
-      validateRequesterWindows(members,req.pickupAt(),req.returnAt());
+      validatePassengerWindows(members,req.pickupAt(),req.returnAt());
       validateLinkedLegWindow(members,req.pickupAt(),req.returnAt());
       if(members.stream().allMatch(m->Objects.equals(m.pickupAt,req.pickupAt())&&Objects.equals(m.returnAt,req.returnAt())&&!hasProposal(m)&&m.status!=CarBookingStatus.PENDING_ASSIGNMENT))return b;
       List<CarBooking> updated=new ArrayList<>();Map<String,String> prior=new HashMap<>();
@@ -660,7 +661,7 @@ public class CarBookingService {
     LocalDateTime sharedDeparture=departure==null?startOf(selected):departure,sharedReturn=confirmedReturn==null?endOf(selected):confirmedReturn;
     if(!TripGroupingDayPolicy.assignmentAllowed(groupingLegs(selected),sharedDeparture))throw tripDayMismatch();
     validateSharedWindow(selected,sharedDeparture,sharedReturn);
-    validateRequesterWindows(selected,sharedDeparture,sharedReturn);
+    validatePassengerWindows(selected,sharedDeparture,sharedReturn);
     validateLinkedLegWindow(selected,sharedDeparture,sharedReturn);
     String key=UUID.randomUUID().toString(); List<CarBooking> saved=new ArrayList<>();Map<String,LocalDateTime> previousPickups=new HashMap<>(),previousReturns=new HashMap<>();
     for(CarBooking b:selected){previousPickups.put(b.id,b.pickupAt);previousReturns.put(b.id,b.returnAt);rememberRequestedSchedule(b);b.pickupAt=sharedDeparture;b.returnAt=sharedReturn;setAssignment(b,v,d,key,req.note());saved.add(persist(b));}
@@ -703,7 +704,7 @@ public class CarBookingService {
       if(!Objects.equals(departure,startOf(members))||!Objects.equals(end,endOf(members)))throw AppException.conflict("STALE_TRIP","Selected trip time changed. Refresh and confirm again.");
     }
     validateSharedWindow(combined,departure,end);
-    validateRequesterWindows(combined,departure,end);
+    validatePassengerWindows(combined,departure,end);
     validateLinkedLegWindow(combined,departure,end);
     // Joining an existing trip with any fixed recurring window never moves the target trip.
     if(combined.stream().anyMatch(SharedTripPolicy::hasFixedWindow) && (!Objects.equals(departure,startOf(members)) || !Objects.equals(end,endOf(members))))
@@ -836,7 +837,7 @@ public class CarBookingService {
       try{
         if(preferredVehicle==null||preferredDriver==null)throw AppException.badRequest("MISSING_PREFERRED_RESOURCES","Select a preferred vehicle and driver to enable automatic assignment.");
         v=vehicle(preferredVehicle);d=driver(preferredDriver);validateResources(v,d);validateCapacity(b.passengers,v);validateFutureTimes(b.pickupAt,b.returnAt);
-        validateRequesterWindows(List.of(b),b.pickupAt,b.returnAt);
+        validatePassengerWindows(List.of(b),b.pickupAt,b.returnAt);
         validateLinkedLegWindow(List.of(b),b.pickupAt,b.returnAt);
         validateSchedule(b.pickupAt,b.returnAt,v,d,activeBookings(),Set.of(b.id));
         if(!TripGroupingDayPolicy.assignmentAllowed(groupingLegs(List.of(b)),b.pickupAt))throw tripDayMismatch();
@@ -861,7 +862,7 @@ public class CarBookingService {
       throw AppException.badRequest("INVALID_PROPOSAL","Proposed times must form a valid future trip.");
     if(req.proposedPickupAt()!=null && req.responseDeadline().isAfter(req.proposedPickupAt()))throw AppException.badRequest("INVALID_DEADLINE","Response deadline cannot be after proposed pickup.");
     if(hasProposal(b)&&req.proposedPickupAt()==null)throw AppException.conflict("AWAITING_USER_CONFIRMATION","Provide a revised proposal or close the request; do not silently bypass confirmation.");
-    if(req.proposedPickupAt()!=null)validateRequesterWindow(b.requesterId,req.proposedPickupAt(),req.proposedReturnAt(),Set.of(b.id));
+    if(req.proposedPickupAt()!=null)validatePassengerWindows(List.of(b),req.proposedPickupAt(),req.proposedReturnAt());
     String pendingReason=required(req.reason(),"Pending reason");
     if(b.status==CarBookingStatus.PENDING_ASSIGNMENT&&Objects.equals(b.pendingReason,pendingReason)&&Objects.equals(b.responseDeadline,req.responseDeadline())&&Objects.equals(b.proposedPickupAt,req.proposedPickupAt())&&Objects.equals(b.proposedReturnAt,req.proposedReturnAt()))return b;
     b.pendingReason=pendingReason;b.responseDeadline=req.responseDeadline();
@@ -879,7 +880,7 @@ public class CarBookingService {
     status(b,CarBookingStatus.PENDING_ASSIGNMENT);
     if(b.proposedPickupAt==null || b.proposedReturnAt==null)throw AppException.conflict("NO_PROPOSAL","No proposed time to accept.");
     if(b.responseDeadline==null || !b.responseDeadline.isAfter(LocalDateTime.now(clock)) || !b.proposedPickupAt.isAfter(LocalDateTime.now(clock)))throw AppException.conflict("PROPOSAL_EXPIRED","Proposed time has passed; ask Admin for another time.");
-    validateRequesterWindow(b.requesterId,b.proposedPickupAt,b.proposedReturnAt,Set.of(b.id));
+    validatePassengerWindows(List.of(b),b.proposedPickupAt,b.proposedReturnAt);
     b.pickupAt=b.proposedPickupAt;b.returnAt=b.proposedReturnAt;b.requestedPickupAt=b.pickupAt;b.requestedReturnAt=b.returnAt;b.proposedPickupAt=null;b.proposedReturnAt=null;
     b.pendingReason=null;b.responseDeadline=null;b.status=CarBookingStatus.APPROVED;b=persist(b);
     log(b,actor,"PROPOSAL_ACCEPTED","Requester accepted new travel time.");

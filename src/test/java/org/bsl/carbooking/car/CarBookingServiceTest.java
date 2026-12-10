@@ -914,24 +914,40 @@ class CarBookingServiceTest {
     assertEquals("CAPACITY",assertThrows(AppException.class,()->service.joinTrip(source.id,new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id,peer.id),true),admin)).getCode());
     verify(bookings,never()).save(any());
   }
-  @Test void requesterCannotCreateOverlappingActiveRequest(){
-    var existing=booking();existing.status=CarBookingStatus.APPROVED;
+  private void existingPassengerBooking(CarBooking existing){
+    when(bookings.findByStatusInAndPickupAtLessThanAndReturnAtGreaterThanOrderByPickupAtAscIdAsc(anyList(),any(),any())).thenReturn(List.of(existing));
+    when(bookings.save(any(CarBooking.class))).thenAnswer(inv->{CarBooking b=inv.getArgument(0);if(b.id==null)b.id="new";return b;});
+  }
+  private CreateRequest passengerRequest(LocalDateTime start,PassengerDetail passenger){
+    return new CreateRequest(start,start.plusHours(1),"Office","Factory","Meeting","manager@youngonevn.com",1,List.of(passenger));
+  }
+  @Test void sameRequesterCanBookDifferentPassengersAtSameTime(){
+    var existing=booking();existing.status=CarBookingStatus.APPROVED;existing.passengerDetails=List.of(new PassengerDetail("B","IT","E-B","b@youngonevn.com"));
+    existingPassengerBooking(existing);
     var owner=user(existing.requesterId,existing.requesterEmail,Role.USER);
-    when(bookings.findByRequesterIdOrderByCreatedAtDesc(owner.getId())).thenReturn(List.of(existing));
-    var start=existing.pickupAt.plusMinutes(30);
-    var req=new CreateRequest(start,start.plusHours(1),"Office","Factory","Meeting","manager@youngonevn.com",1,java.util.stream.IntStream.range(0,Math.max(0,1)).mapToObj(passengerIndex->new CarDtos.PassengerDetail("Passenger "+passengerIndex,"Test department")).toList());
-    assertEquals("REQUESTER_TIME_CONFLICT",assertThrows(AppException.class,()->service.create(req,owner)).getCode());
+    var result=service.create(passengerRequest(existing.pickupAt,new PassengerDetail("C","IT","E-C","c@youngonevn.com")),owner);
+    assertEquals("C",result.passengerDetails.get(0).fullName());
+  }
+  @Test void differentRequesterCannotBookSamePassengerAtSameTime(){
+    var existing=booking();existing.status=CarBookingStatus.APPROVED;existing.passengerDetails=List.of(new PassengerDetail("B","IT","E-B","b@youngonevn.com"));
+    existingPassengerBooking(existing);
+    var owner=user("another","another@youngonevn.com",Role.USER);
+    assertEquals("PASSENGER_TIME_CONFLICT",assertThrows(AppException.class,()->service.create(passengerRequest(existing.pickupAt,new PassengerDetail("B updated","IT","e-b",null)),owner)).getCode());
     verify(bookings,never()).save(any());
   }
-  @Test void requesterCanCreateAdjacentRequest(){
-    var existing=booking();existing.status=CarBookingStatus.APPROVED;
+  @Test void samePassengerCanCreateAdjacentRequest(){
+    var existing=booking();existing.status=CarBookingStatus.APPROVED;var passenger=new PassengerDetail("B","IT","E-B","b@youngonevn.com");existing.passengerDetails=List.of(passenger);
+    existingPassengerBooking(existing);
     var owner=user(existing.requesterId,existing.requesterEmail,Role.USER);
-    var manager=user("manager","manager@youngonevn.com",Role.ROOM_MANAGER);
-    when(bookings.findByRequesterIdOrderByCreatedAtDesc(owner.getId())).thenReturn(List.of(existing));
-    when(users.findByEmailIgnoreCase(manager.getEmail())).thenReturn(Optional.of(manager));
-    when(bookings.save(any(CarBooking.class))).thenAnswer(inv->{CarBooking b=inv.getArgument(0);b.id="new";return b;});
-    var req=new CreateRequest(existing.returnAt,existing.returnAt.plusHours(1),"Office","Factory","Meeting",manager.getEmail(),1,java.util.stream.IntStream.range(0,Math.max(0,1)).mapToObj(passengerIndex->new CarDtos.PassengerDetail("Passenger "+passengerIndex,"Test department")).toList());
-    assertEquals(existing.returnAt,service.create(req,owner).pickupAt);
+    assertEquals(existing.returnAt,service.create(passengerRequest(existing.returnAt,passenger),owner).pickupAt);
+  }
+  @Test void sameRequesterCanJoinDifferentPassengers(){
+    var target=sharedBooking("target",1,CarBookingStatus.ASSIGNED);target.vehicleId="v1";target.driverId="d1";target.tripId="target-trip";
+    var source=sharedBooking("source",1,CarBookingStatus.APPROVED);source.requesterId=target.requesterId;
+    target.passengerDetails=List.of(new PassengerDetail("B","IT","B1",null));source.passengerDetails=List.of(new PassengerDetail("C","IT","C1",null));
+    setupTrip(target,source,resource(4));
+    service.joinTrip(source.id,new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id),true),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER));
+    assertEquals("target-trip",source.tripId);
   }
   @Test void revokedDesignatedManagerCannotApproveRejectOrUseEmailLink(){
     var directory=mock(org.bsl.carbooking.employee.EmployeeDirectoryService.class);service.configureEmployeeDirectory(directory);
