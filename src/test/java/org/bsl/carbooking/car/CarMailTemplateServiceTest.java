@@ -39,4 +39,13 @@ class CarMailTemplateServiceTest {
         for(var event:CarMailTemplateRenderer.EVENTS){var result=service.preview(event.id(),Map.of(),"");assertFalse(result.subject().isBlank());assertTrue(result.html().contains("TRIP DETAILS"));assertTrue(result.html().contains("data:image/png;base64,"));assertTrue(result.html().contains("width=\"620\""));}
         assertFalse(service.preview("DRIVER_ASSIGNED",Map.of(),"").html().contains("href="));
     }
+    @Test void everyEventUsesCompactLocationLayoutWhenRouteIsShown(){
+        var service=new CarMailTemplateService(mock(MailTemplateCustomizationRepository.class));
+        for(var event:CarMailTemplateRenderer.EVENTS){
+            var result=service.preview(event.id(),Map.of("routeLabel","Route","routeValue","{route}"),"https://example.com");
+            assertTrue(result.html().contains("font-weight:700;overflow-wrap:anywhere;'>BSL Factory</div>"),event.id());
+            assertTrue(result.html().contains("font-weight:400;overflow-wrap:anywhere;'>Main Gate, Sample Industrial Park</div>"),event.id());
+            assertTrue(result.html().contains("font-weight:400;overflow-wrap:anywhere;'>Sample Office Street</div>"),event.id());
+        }
+    }
 }

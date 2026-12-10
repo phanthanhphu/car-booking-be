@@ -117,14 +117,14 @@ public final class CarMailTemplateRenderer {
         String label=f.getOrDefault(key+"Label",""),value=f.getOrDefault(key+"Value","");
         String divider=key.equals("pickup")&&attrs.contains("50%")?"border-right:1px solid #E1E9F0;":"";
         return "<td "+attrs+" valign='top' style='padding:13px 18px;border-top:1px solid #E1E9F0;"+divider+"line-height:1.6;'>"+
-            block("div","color:#64748B;font-size:11px;margin-bottom:5px;",label)+block("div","color:#173653;font-size:14px;font-weight:700;overflow-wrap:anywhere;",value)+"</td>";
+            block("div","color:#64748B;font-size:11px;margin-bottom:5px;",label)+(Set.of("pickupLocation","destination","route").contains(key)?CarLocationMailDisplay.route(value):block("div","color:#173653;font-size:14px;font-weight:700;overflow-wrap:anywhere;",value))+"</td>";
     }
     private static String details(Map<String,String> f){
         StringBuilder rows=new StringBuilder();
         if(!f.get("detailsTitle").isBlank()||!f.get("routeValue").isBlank())rows.append("<tr><td colspan='2' bgcolor='#F6F9FC' style='padding:17px 18px 15px;background:#F6F9FC;'>")
             .append(block("div","color:#64748B;font-size:11px;letter-spacing:0.7px;font-weight:700;margin-bottom:6px;",f.get("detailsTitle")))
             .append(block("div","color:#64748B;font-size:11px;",f.get("routeLabel")))
-            .append(block("div","color:#173653;font-size:17px;font-weight:700;line-height:1.35;",f.get("routeValue"))).append("</td></tr>");
+            .append(CarLocationMailDisplay.route(f.get("routeValue"))).append("</td></tr>");
         boolean pickup=!f.get("pickupValue").isBlank(),ret=!f.get("returnValue").isBlank();
         if(pickup||ret){rows.append("<tr>");if(pickup)rows.append(cell(f,"pickup",ret?"width='50%'":"colspan='2'"));if(ret)rows.append(cell(f,"return",pickup?"width='50%'":"colspan='2'"));rows.append("</tr>");}
         for(String k:List.of("pickupLocation","destination","purpose","passengers","requester","requesterEmail","manager","vehicle","driver","driverPhone","reason","deadline","proposedPickup","proposedReturn","status","journeyType","journeyLeg")){
@@ -164,7 +164,7 @@ public final class CarMailTemplateRenderer {
         // Break automatic email detection without adding mailto links. Some clients may still auto-link.
         String text=email?plain(value).replace("@","&#8203;@&#8203;"):plain(value);
         return "<table role='presentation' width='100%' cellpadding='0' cellspacing='0'><tr><td width='28' valign='top' style='padding-top:1px;'>"+reviewIcon(icon)+"</td><td valign='top' style='font-family:Arial,sans-serif;'>"+
-            block("div","font-size:12px;line-height:18px;color:#5F7185;",label)+"<div style='font-size:14px;line-height:21px;color:#193B54;font-weight:"+(email?"400":"600")+";overflow-wrap:anywhere;'>"+text+"</div></td></tr></table>";
+            block("div","font-size:12px;line-height:18px;color:#5F7185;",label)+(icon.equals("pickup")||icon.equals("destination")?CarLocationMailDisplay.route(value):"<div style='font-size:14px;line-height:21px;color:#193B54;font-weight:"+(email?"400":"600")+";overflow-wrap:anywhere;'>"+text+"</div>")+"</td></tr></table>";
     }
     private static String reviewField(Map<String,String> f,String key,String icon){
         String value=f.getOrDefault(key+"Value","");if(value.isBlank())return "";
@@ -215,7 +215,7 @@ public final class CarMailTemplateRenderer {
             body.append("</table>");
         }
         String additional=t.getOrDefault("additionalTripDetails","");
-        if(!additional.isBlank())body.append(REVIEW_GAP).append(REVIEW_TABLE).append(reviewTitle("Additional trip details")).append("<tr><td style='padding:12px 16px;font-size:13px;line-height:21px;'>").append(plain(DisplayDateTime.inText(additional))).append("</td></tr></table>");
+        if(!additional.isBlank())body.append(REVIEW_GAP).append(REVIEW_TABLE).append(reviewTitle("Additional trip details")).append("<tr><td style='padding:12px 16px;font-size:13px;line-height:21px;'>").append(CarLocationMailDisplay.additional(DisplayDateTime.inText(additional))).append("</td></tr></table>");
         return body.toString();
     }
     private static String reviewAction(String event,String url,String button){

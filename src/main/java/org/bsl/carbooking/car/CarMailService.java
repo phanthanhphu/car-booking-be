@@ -75,7 +75,7 @@ public class CarMailService {
   public void send(CarBooking b,String event,String recipient,String heading,String message,String action){queue(b,event,event,recipient,heading,message,action,null,null);}
   public void sendExcept(CarBooking b,String event,String recipient,String heading,String message,String action,User actor){if(!CarMailPolicy.sameEmail(recipient,actorEmail(actor)))send(b,event,recipient,heading,message,action);}
   private static String legKey(CarBooking b){return (b.parentRequestId==null?"out:":"return:")+(b.tripId==null?b.id:b.tripId);}
-  private static String summary(CarBooking b){return (b.parentRequestId!=null?"Return leg":Boolean.TRUE.equals(b.roundTrip)?"Outbound leg":"One way")+": "+Objects.toString(b.pickupLocation,"")+" → "+Objects.toString(b.destination,"")+"; Pickup: "+CarMailTemplateRenderer.val(b.pickupAt)+"; Estimated arrival: "+CarMailTemplateRenderer.val(b.returnAt)+"; Car: "+Objects.toString(b.assignedVehiclePlate,"")+"; Driver: "+Objects.toString(b.assignedDriverName,"")+"; Phone: "+Objects.toString(b.assignedDriverPhone,"");}
+  private static String summary(CarBooking b){return (b.parentRequestId!=null?"Return leg":Boolean.TRUE.equals(b.roundTrip)?"Outbound leg":"One way")+"\nPickup location: "+Objects.toString(b.pickupLocation,"")+"\nDestination: "+Objects.toString(b.destination,"")+"\nPickup: "+CarMailTemplateRenderer.val(b.pickupAt)+"; Estimated arrival: "+CarMailTemplateRenderer.val(b.returnAt)+"; Car: "+Objects.toString(b.assignedVehiclePlate,"")+"; Driver: "+Objects.toString(b.assignedDriverName,"")+"; Phone: "+Objects.toString(b.assignedDriverPhone,"");}
   private void deliver(List<Intent> group){
     Intent first=group.get(0);CarBooking b=first.booking;
     try{
