@@ -13,8 +13,12 @@ public class CarBookingController {
   @GetMapping("/request-policy") public CarBookingService.RequestPolicy requestPolicy(){return service.requestPolicy(auth.current());}
   @GetMapping("/reporting-manager") public CarBookingService.ReportingManager reportingManager(){return service.reportingManager(auth.current());}
   @GetMapping("/calendar") public List<CalendarEntry> calendar(@RequestParam("start") String start){return service.calendar(start,auth.current());}
+  @GetMapping("/shared") public List<CarBooking> shared(){return service.shared(auth.current());}
   @GetMapping("/mine") public List<CarBooking> mine(){return service.mine(auth.current());}
   @GetMapping("/manager") public List<CarBooking> manager(){return service.managerInbox(auth.current());}
+  @GetMapping("/admin/pending-without-approver") public List<CarBooking> pendingWithoutApprover(){return service.pendingWithoutApprover(auth.current());}
+  public record ReassignApproverRequest(String email,Long version) {}
+  @PatchMapping("/{id}/reassign-approver") public CarBooking reassignApprover(@PathVariable("id") String id,@RequestBody ReassignApproverRequest req){return service.reassignApprover(id,req.email(),req.version(),auth.current());}
   @GetMapping("/admin") public List<CarBooking> admin(){return service.adminList(auth.current());}
   public record TestResetRequest(String confirmation) {}
   @PostMapping("/admin/test-reset") public CarBookingService.TestResetResult resetTestData(@RequestBody TestResetRequest r){return service.clearTestBookingData(r.confirmation(),auth.current());}
@@ -25,6 +29,7 @@ public class CarBookingController {
   @GetMapping("/{id}/vehicle-photo") public CarBookingService.VehiclePhoto vehiclePhoto(@PathVariable String id){return service.bookingVehiclePhoto(id,auth.current());}
   @GetMapping("/{id}/history") public List<CarAuditEvent> history(@PathVariable String id){return service.history(id,auth.current());}
   @PatchMapping("/{id}/edit") public CarBooking edit(@PathVariable String id,@Valid @RequestBody EditBookingRequest r){return service.edit(id,locations.resolveRequest(r.request()),r.version(),auth.current());}
+  @PatchMapping("/{id}/remove-passenger") public CarBooking removePassenger(@PathVariable String id,@Valid @RequestBody RemovePassengerRequest r){return service.removePassenger(id,r,auth.current());}
   @PatchMapping("/{id}/reschedule") public CarBooking reschedule(@PathVariable String id,@Valid @RequestBody RescheduleRequest r){return service.reschedule(id,r,auth.current());}
   @PatchMapping("/{id}/approve") public CarBooking approve(@PathVariable String id,@RequestBody ApprovalDecisionRequest r){return service.approve(id,auth.current(),r.version());}
   @PatchMapping("/{id}/reject") public CarBooking reject(@PathVariable String id,@RequestBody ApprovalDecisionRequest r){return service.reject(id,r.reason(),auth.current(),r.version());}

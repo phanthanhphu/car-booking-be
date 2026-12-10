@@ -30,7 +30,7 @@ import org.bsl.carbooking.model.User;
 public class CarMongoDatabaseInitializer {
     private static final Logger log = LoggerFactory.getLogger(CarMongoDatabaseInitializer.class);
     private static final String[] COLLECTIONS = {
-            "users", "car_bookings", "car_vehicles", "car_drivers", "car_booking_history", "car_locations"
+            "users", "car_bookings", "car_vehicles", "car_drivers", "car_booking_history", "car_locations", "employee_directory"
     };
 
     @Bean

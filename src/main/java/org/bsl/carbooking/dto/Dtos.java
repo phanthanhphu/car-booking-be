@@ -19,7 +19,8 @@ public final class Dtos {
     public record DomainUserResponse(String username, String userPrincipalName, String email, String displayName) {}
     public record LoginResponse(String token, UserResponse user, String authenticationType, DomainUserResponse domainUser) {}
     public record UserResponse(String id, String username, String email, String fullName, String department,
-                               String domainAccount, AccountSource accountSource, Role role, boolean enabled, String reportingManagerId) {
+                               String domainAccount, AccountSource accountSource, Role role, boolean enabled, String reportingManagerId, boolean requestApprover) {
+        public UserResponse(String id,String username,String email,String fullName,String department,String domainAccount,AccountSource accountSource,Role role,boolean enabled,String reportingManagerId){this(id,username,email,fullName,department,domainAccount,accountSource,role,enabled,reportingManagerId,false);}
         public UserResponse(String id,String username,String email,String fullName,String department,String domainAccount,AccountSource accountSource,Role role,boolean enabled){this(id,username,email,fullName,department,domainAccount,accountSource,role,enabled,null);}
     }
     public record CreateUserRequest(

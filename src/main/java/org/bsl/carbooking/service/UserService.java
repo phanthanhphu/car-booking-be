@@ -23,6 +23,9 @@ public class UserService {
     private final AppSocketPublisher socket;
     private final NotificationService notifications;
     private final TokenService tokens;
+    private org.bsl.carbooking.employee.EmployeeDirectoryService employeeDirectory;
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureEmployeeDirectory(org.bsl.carbooking.employee.EmployeeDirectoryService directory){this.employeeDirectory=directory;}
 
     public UserService(UserRepository repo, BookingRepository bookings, PasswordEncoder encoder,
                        AppSocketPublisher socket, NotificationService notifications, TokenService tokens) {
@@ -34,7 +37,7 @@ public class UserService {
         this.tokens = tokens;
     }
 
-    public List<UserResponse> list(){return repo.findAll().stream().map(ResponseMapper::user).toList();}
+    public List<UserResponse> list(){List<User> records=repo.findAll();if(employeeDirectory!=null)employeeDirectory.mapAccountProfiles(records);return records.stream().map(ResponseMapper::user).toList();}
 
     /**
      * Resolve a successfully authenticated Active Directory identity to the local
@@ -140,7 +143,9 @@ public class UserService {
         u.setReportingManagerId(reportingManager(req.reportingManagerId(),null));
         u.setRole(req.role());
         u.setEnabled(req.enabled()==null || req.enabled());
-        UserResponse saved=ResponseMapper.user(repo.save(u));
+        User persisted=repo.save(u);
+        if(employeeDirectory!=null)employeeDirectory.mapAccountProfile(persisted);
+        UserResponse saved=ResponseMapper.user(persisted);
         notifications.notifyUser(saved.id(),NotificationType.USER_CREATED,"Account created",
                 "Your Car Booking account was created by "+actor.getFullName()+".","USER",saved.id(),"/dashboard");
         notifications.notifyAdminsExcept(actor.getId(),NotificationType.USER_CREATED,"User created",
@@ -168,7 +173,9 @@ public class UserService {
         u.setRole(req.role());
         u.setEnabled(req.enabled());
         if(authChanged) u.setAuthVersion(u.getAuthVersion()+1);
-        UserResponse saved=ResponseMapper.user(repo.save(u));
+        User persisted=repo.save(u);
+        if(employeeDirectory!=null)employeeDirectory.mapAccountProfile(persisted);
+        UserResponse saved=ResponseMapper.user(persisted);
         if(!Objects.equals(actor.getId(),u.getId())) notifications.notifyUser(u.getId(),NotificationType.USER_UPDATED,"Account updated",
                 "Your account information was updated by "+actor.getFullName()+".","USER",u.getId(),"/dashboard");
         notifications.notifyAdminsExcept(actor.getId(),NotificationType.USER_UPDATED,"User updated",
@@ -183,7 +190,9 @@ public class UserService {
             throw AppException.badRequest("SELF_DISABLE","Administrators cannot disable their own account.");
         if(u.isEnabled()!=enabled) u.setAuthVersion(u.getAuthVersion()+1);
         u.setEnabled(enabled);
-        UserResponse saved=ResponseMapper.user(repo.save(u));
+        User persisted=repo.save(u);
+        if(employeeDirectory!=null)employeeDirectory.mapAccountProfile(persisted);
+        UserResponse saved=ResponseMapper.user(persisted);
         if(enabled && !Objects.equals(actor.getId(),u.getId())) notifications.notifyUser(u.getId(),NotificationType.USER_STATUS_CHANGED,"Account enabled",
                 "Your Car Booking account was enabled by "+actor.getFullName()+".","USER",u.getId(),"/dashboard");
         notifications.notifyAdminsExcept(actor.getId(),NotificationType.USER_STATUS_CHANGED,"User status changed",

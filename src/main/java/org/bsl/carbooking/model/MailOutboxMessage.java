@@ -12,6 +12,7 @@ public class MailOutboxMessage {
     @Id private String id;
     @Indexed(unique = true) private String eventKey;
     private String bookingId;
+    private java.util.List<String> relatedBookingIds;
     private String eventType;
     private String senderId;
     private String fromEmail;
@@ -32,6 +33,7 @@ public class MailOutboxMessage {
 
     public String getId(){return id;} public void setId(String v){id=v;}
     public String getEventKey(){return eventKey;} public void setEventKey(String v){eventKey=v;}
+    public java.util.List<String> getRelatedBookingIds(){return relatedBookingIds;} public void setRelatedBookingIds(java.util.List<String> v){relatedBookingIds=v;}
     public String getBookingId(){return bookingId;} public void setBookingId(String v){bookingId=v;}
     public String getEventType(){return eventType;} public void setEventType(String v){eventType=v;}
     public String getSenderId(){return senderId;} public void setSenderId(String v){senderId=v;}

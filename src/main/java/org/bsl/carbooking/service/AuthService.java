@@ -24,6 +24,9 @@ public class AuthService {
     private final ActiveDirectoryService activeDirectory;
     private final UserService userService;
     private final String corporateDomain;
+    private org.bsl.carbooking.employee.EmployeeDirectoryService employeeDirectory;
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureEmployeeDirectory(org.bsl.carbooking.employee.EmployeeDirectoryService directory){this.employeeDirectory=directory;}
 
     public AuthService(UserRepository users, PasswordEncoder encoder, TokenService tokens, ActiveDirectoryService activeDirectory,
                        UserService userService, @Value("${app.ldap.domain:youngonevn.com}") String corporateDomain) {
@@ -73,6 +76,7 @@ public class AuthService {
             throw invalidSystemCredentials();
         }
 
+        if(employeeDirectory!=null)employeeDirectory.mapAccountProfile(user);
         return new LoginResponse(tokens.generate(user), ResponseMapper.user(user), LoginType.SYSTEM.name(), null);
     }
 
@@ -94,6 +98,7 @@ public class AuthService {
             throw new AppException(HttpStatus.FORBIDDEN, "USER_DISABLED", "Your Car Booking account has been disabled. Please contact the administrator.");
         }
 
+        if(employeeDirectory!=null)employeeDirectory.mapAccountProfile(user);
         DomainUserResponse domain = new DomainUserResponse(
                 directoryUser.getUsername(),
                 directoryUser.getUserPrincipalName(),
@@ -142,6 +147,7 @@ public class AuthService {
         if (!user.isEnabled()) {
             throw new AppException(HttpStatus.UNAUTHORIZED, "ACCOUNT_DISABLED", "This account has been disabled.");
         }
+        if(employeeDirectory!=null)employeeDirectory.mapAccountProfile(user);
         return user;
     }
 }

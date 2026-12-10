@@ -38,10 +38,14 @@ public class CarMailTemplateService {
         var tokens=CarMailTemplateRenderer.tokens(b,e.heading(),e.message(),link(base,e.action(),b.id),base);
         return CarMailTemplateRenderer.browserPreview(CarMailTemplateRenderer.render(e.id(),fields,tokens));
     }
-    public CarMailTemplateRenderer.Rendered render(CarBooking b,String id,String heading,String message,String action,String root){
+    public CarMailTemplateRenderer.Rendered render(CarBooking b,String id,String heading,String message,String action,String root){return render(b,id,heading,message,action,root,null);}
+    public CarMailTemplateRenderer.Rendered render(CarBooking b,String id,String heading,String message,String action,String root,String recipientName){return render(b,id,heading,message,action,root,recipientName,"");}
+    public CarMailTemplateRenderer.Rendered render(CarBooking b,String id,String heading,String message,String action,String root,String recipientName,String additionalTripDetails){
         Map<String,String> fields=null;
         try{fields=repository.findById(key(id)).map(MailTemplateCustomization::getFields).orElse(null);}catch(RuntimeException e){log.warn("Cannot read car email customization; using defaults for {}",id,e);}
         var tokens=CarMailTemplateRenderer.tokens(b,heading,message,link(root,action,b.id),root);
+        if(recipientName!=null)tokens.put("recipientName",recipientName);
+        if(additionalTripDetails!=null&&!additionalTripDetails.isBlank())tokens.put("additionalTripDetails",additionalTripDetails);
         return CarMailTemplateRenderer.render(id,fields,tokens);
     }
 }

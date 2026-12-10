@@ -30,6 +30,9 @@ public class CarBookingService {
   private final NotificationService notifications;
   private CarBookingWriteGate writeGate;
   private AppSocketPublisher appEvents;
+  private org.bsl.carbooking.employee.EmployeeDirectoryService employeeDirectory;
+  @org.springframework.beans.factory.annotation.Autowired
+  void configureEmployeeDirectory(org.bsl.carbooking.employee.EmployeeDirectoryService directory){this.employeeDirectory=directory;}
   @org.springframework.beans.factory.annotation.Autowired
   void configureAppEvents(AppSocketPublisher publisher){this.appEvents=publisher;}
   private void publishApprovalChange(){if(appEvents!=null)appEvents.publish("CAR_APPROVAL_CHANGED");}
@@ -57,12 +60,13 @@ public class CarBookingService {
     if(writeGate==null)throw AppException.conflict("RESET_UNAVAILABLE","Test reset is unavailable.");
     RESET_LOG.warn("Car booking test reset requested by user {}",actor.getId());
     TestResetResult result=write(()->writeGate.clearTestBookingData());
+    if(appEvents!=null)appEvents.publish("DATA_CHANGED");
     RESET_LOG.warn("Car booking test reset completed by user {}: {}",actor.getId(),result);
     return result;
   }
   @org.springframework.beans.factory.annotation.Autowired
   void configureWriteGate(CarBookingWriteGate gate){this.writeGate=gate;}
-  private <T> T write(java.util.function.Supplier<T> work){return writeGate==null?work.get():writeGate.execute(work);}
+  private <T> T write(java.util.function.Supplier<T> work){java.util.function.Supplier<T> scoped=()->CarMailService.inOperation(work);return writeGate==null?scoped.get():writeGate.execute(scoped);}
   public CarBookingService(CarBookingRepository b,CarAuditRepository a,VehicleRepository v,DriverRepository d,
                            UserRepository u,CarMailService m,Clock clock,NotificationService notifications,MailConfigService mailConfig){bookings=b;audit=a;vehicles=v;drivers=d;users=u;mail=m;this.clock=clock;this.notifications=notifications;this.mailConfig=mailConfig;}
   private static String required(String value,String field){
@@ -78,7 +82,7 @@ public class CarBookingService {
   private boolean designatedManager(CarBooking b,User user){
     if(!eligibleReviewer(user)||Objects.equals(b.requesterId,user.getId()))return false;
     if(note(user.getEmail()).isEmpty()||!note(user.getEmail()).equalsIgnoreCase(note(b.managerEmail)))return false;
-    return note(b.managerId).isEmpty()||Objects.equals(b.managerId,user.getId());
+    return (note(b.managerId).isEmpty()||Objects.equals(b.managerId,user.getId()))&&(employeeDirectory==null||employeeDirectory.canApprove(user));
   }
   /** Email links never grant an Admin override or access to an unrelated request. */
   public CarBooking emailReview(String id,User actor){
@@ -113,7 +117,7 @@ public class CarBookingService {
     String id=user.getReportingManagerId();
     if(id==null||id.isBlank())throw AppException.badRequest("MANAGER_NOT_CONFIGURED","Ask Admin to configure your reporting manager in User Management.");
     User manager=users.findById(id).filter(User::isEnabled).orElseThrow(()->AppException.badRequest("MANAGER_NOT_FOUND","Reporting manager is unavailable. Contact Admin."));
-    if(Objects.equals(manager.getId(),user.getId()) || (manager.getRole()==null || !manager.getRole().canReviewCarRequests()))throw AppException.badRequest("MANAGER_ROLE_REQUIRED","Reporting manager is invalid. Contact Admin.");
+    if(Objects.equals(manager.getId(),user.getId()) || (employeeDirectory!=null?!employeeDirectory.canApprove(manager):(manager.getRole()==null || !manager.getRole().canReviewCarRequests())))throw AppException.badRequest("MANAGER_ROLE_REQUIRED","Reporting manager is invalid. Contact Admin.");
     return new ReportingManager(manager.getId(),manager.getEmail(),manager.getFullName());
   }
   public record RequestPolicy(boolean managerEmailRequired) {}
@@ -160,23 +164,21 @@ public class CarBookingService {
     b.roundTrip=req.roundTrip();b.preferredReturnAt=req.preferredReturnAt();
   }
   private static boolean returnLeg(CarBooking b){return b.parentRequestId!=null;}
-  /** The original requester occupies seat 1; never trust a client-supplied identity for it. */
+  /** A request owner is independent of the people who actually travel. */
   private List<PassengerDetail> validatePassengerDetails(CreateRequest req,String requesterName,String requesterEmail,String department){
-    var rows=req.passengerDetails();
-    int count=req.passengers();
-    // Preserve the full-list wire format. A single requester can also omit the list.
-    if((rows==null||rows.isEmpty())?count!=1:rows.size()!=count)
-      throw AppException.badRequest("INVALID_PASSENGER_DETAILS","Enter the full name and department of each accompanying passenger.");
+    var rows=req.passengerDetails();int count=req.passengers();
+    // Old single-seat clients may omit details; preserve compatibility without overriding explicit input.
+    if((rows==null||rows.isEmpty())&&count==1){
+      String name=note(requesterName);if(name.isEmpty())name=required(requesterEmail,"Requester name");
+      var employee=employeeDirectory==null?null:employeeDirectory.lookup(requesterEmail);
+      return List.of(new PassengerDetail(name,note(department),employee!=null&&employee.active()?employee.employeeId():null,PassengerAccess.email(requesterEmail)));
+    }
+    if(rows==null||rows.size()!=count)throw AppException.badRequest("INVALID_PASSENGER_DETAILS","Enter the full name of every passenger.");
     List<PassengerDetail> result=new ArrayList<>();
-    String name=note(requesterName);
-    if(name.isEmpty())name=required(requesterEmail,"Requester name");
-    // A directory account may not have a department; do not invent one or block the requester.
-    result.add(new PassengerDetail(name,note(department)));
-    for(int i=1;i<count;i++){
-      var row=rows.get(i);
-      if(row==null||row.fullName()==null||row.department()==null||row.fullName().isBlank()||row.department().isBlank()||row.fullName().strip().length()>150||row.department().strip().length()>150)
-        throw AppException.badRequest("INVALID_PASSENGER_DETAILS","Enter the full name and department of each accompanying passenger (maximum 150 characters each).");
-      result.add(new PassengerDetail(row.fullName().strip(),row.department().strip()));
+    for(var row:rows){
+      if(row==null||note(row.fullName()).isEmpty()||note(row.fullName()).length()>150||note(row.department()).length()>250||note(row.employeeId()).length()>250||!PassengerAccess.validOptionalEmail(row.email()))
+        throw AppException.badRequest("INVALID_PASSENGER_DETAILS","Enter valid passenger names and optional employee ID, department and email.");
+      result.add(new PassengerDetail(note(row.fullName()),note(row.department()),note(row.employeeId()),PassengerAccess.email(row.email())));
     }
     return List.copyOf(result);
   }
@@ -210,6 +212,7 @@ public class CarBookingService {
       User owner;
       if(s.externalRequester){owner=new User();owner.setId(s.requesterId);owner.setFullName(s.requesterName);owner.setEmail(s.requesterEmail);}
       else owner=users.findById(s.requesterId).orElseThrow(()->AppException.notFound("Scheduled requester not found."));
+      if(!s.externalRequester&&employeeDirectory!=null)employeeDirectory.mapAccountProfile(owner);
       RequestPolicy policy=s.externalRequester?new RequestPolicy(true):requestPolicy(owner);
       User approver=null;
       if(policy.managerEmailRequired()){
@@ -220,7 +223,9 @@ public class CarBookingService {
       LocalDateTime start=date.atTime(s.departureTime);
       CreateRequest req=locations.resolveRequest(new LocationBookingRequest(start,start.plusMinutes(s.durationMinutes),s.pickupLocationId,s.destinationId,s.purpose,null,s.passengers,s.roundTrip,null));
       CarBooking created=createInside(req,owner,s,id,approver);
-      tryScheduledAssignmentInside(created,s);return null;
+      tryScheduledAssignmentInside(created,s);
+      if(created.status==CarBookingStatus.APPROVED)mail.alertAdminsExcept(created,"READY_TO_ASSIGN","Car request - assignment needed","Please allocate a car and driver.",approver);
+      return null;
     });
   }
   private CarBooking createInside(CreateRequest req,User user,RecurringSchedule schedule,String id,User approver){
@@ -232,6 +237,7 @@ public class CarBookingService {
     var passengerDetails=schedule==null?validatePassengerDetails(req,user.getFullName(),user.getEmail(),user.getDepartment()):null;
     validateRequesterWindow(user.getId(),req.pickupAt(),initialEnd(req),Set.of());
     String managerEmail=ready?null:normalizeManagerEmail(req.managerEmail(),user);
+    if(schedule==null&&managerEmail!=null&&employeeDirectory!=null)employeeDirectory.requireManager(managerEmail,user);
     User manager=resolveManager(managerEmail,user);
     CarBooking b=new CarBooking();b.id=id;if(schedule!=null){b.recurringScheduleId=schedule.id;b.preferredVehicleId=schedule.preferredVehicleId;b.preferredDriverId=schedule.preferredDriverId;b.scheduleCreatedById=schedule.createdById;b.scheduleAutoAssignmentAttempted=false;}b.requesterId=user.getId();b.requesterName=user.getFullName();b.requesterEmail=user.getEmail();b.department=user.getDepartment();
     b.managerEmail=managerEmail;b.managerId=manager==null?null:manager.getId();b.managerApprovalExempt=exempt;setJourneyOptions(b,req);b.pickupAt=req.pickupAt();b.returnAt=initialEnd(req);b.requestedPickupAt=b.pickupAt;b.requestedReturnAt=req.returnAt();
@@ -247,7 +253,7 @@ public class CarBookingService {
       notifications.notifyUser(b.requesterId,NotificationType.CAR_APPROVED,"Car request ready for assignment","Admin Team will arrange your vehicle.","CAR_BOOKING",b.id,"/my-car-bookings");
       notifications.notifyCarManagersExcept(null,NotificationType.CAR_REQUESTED,"Car assignment needed",b.requesterName+" is awaiting car assignment.","CAR_BOOKING",b.id,"/car-assignments");
       mail.send(b,"APPROVED",b.requesterEmail,"Car request approved","Admin Team will now assign a car and driver.","/my-car-bookings");
-      mail.alertAdmins(b,"READY_TO_ASSIGN","Car request approved - assignment needed","Please allocate a car and driver.");publishApprovalChange();return b;
+      publishApprovalChange();return b;
     }
     if(exempt){
       log(b,user,"CREATED","Manager approval exempt: enabled Email Management recipient");
@@ -255,7 +261,7 @@ public class CarBookingService {
       notifications.notifyUser(b.requesterId,NotificationType.CAR_APPROVED,"Car request ready for assignment","Manager approval is not required. Admin Team will arrange your vehicle.","CAR_BOOKING",b.id,"/my-car-bookings");
       notifications.notifyCarManagersExcept(null,NotificationType.CAR_REQUESTED,"New car request - assignment needed",b.requesterName+" submitted a request exempt from manager approval.","CAR_BOOKING",b.id,"/car-assignments");
       mail.send(b,"APPROVED",b.requesterEmail,"Car request submitted - ready for assignment","Manager approval is not required. Admin Team will now assign a car and driver.","/my-car-bookings");
-      mail.alertAdmins(b,"READY_TO_ASSIGN","New car request - assignment needed","Manager approval is not required. Please allocate a car and driver.");
+      if(schedule==null)mail.alertAdminsExcept(b,"READY_TO_ASSIGN","New car request - assignment needed","Manager approval is not required. Please allocate a car and driver.",user);
       return b;
     }
     log(b,user,"CREATED","Manager: "+managerEmail);
@@ -263,7 +269,6 @@ public class CarBookingService {
     mail.send(b,"MANAGER_REVIEW",managerEmail,"Car request awaiting your approval",b.requesterName+" submitted a car request. Sign in to approve or reject.","/manager-approvals");
     mail.send(b,"SUBMITTED",b.requesterEmail,"Car request submitted","Your request has been sent to "+managerEmail+" for review.","/my-car-bookings");
     notifications.notifyCarManagersExcept(null,NotificationType.CAR_REQUESTED,"New car request — pending approval",b.requesterName+" submitted a request; assignment is locked until Manager or Admin approval.","CAR_BOOKING",b.id,"/car-assignments");
-    mail.alertAdmins(b,"REQUEST_CREATED_ADMIN","New car request - pending approval","Review and approve or reject this request. Vehicle assignment is unavailable until approval.");
     publishApprovalChange();return b;
   }
   private void editable(CarBooking b,Long expected){
@@ -287,6 +292,7 @@ public class CarBookingService {
       var passengerDetails=validatePassengerDetails(req,b.requesterName,b.requesterEmail,b.department);
       validateRequesterWindow(b.requesterId,req.pickupAt(),initialEnd(req),Set.of(b.id));
       String managerEmail=exempt?null:normalizeManagerEmail(req.managerEmail(),actor);
+      if(managerEmail!=null&&employeeDirectory!=null)employeeDirectory.requireManager(managerEmail,actor);
       User manager=resolveManager(managerEmail,actor);
       String pickup=required(req.pickupLocation(),"Pickup location"),dest=required(req.destination(),"Destination"),purpose=required(req.purpose(),"Purpose");
       String before=scheduleText(b)+"; "+b.pickupLocation+" → "+b.destination+"; pax="+b.passengers+"; purpose="+b.purpose+"; manager="+note(b.managerEmail)+"; status="+b.status;
@@ -307,6 +313,7 @@ public class CarBookingService {
       if(exempt)log(saved,actor,"APPROVAL_EXEMPT","Current enabled Email Management recipient; no manual approver");
       if(manager!=null)notifications.notifyUser(manager.getId(),NotificationType.CAR_REQUESTED,"Updated car request awaiting approval",saved.requesterName+" updated a car request.","CAR_BOOKING",saved.id,"/manager-approvals");
       notifications.notifyCarManagersExcept(null,NotificationType.CAR_REQUESTED,"Car request updated",saved.requesterName+(exempt?" updated a request ready for assignment.":" updated a request that requires approval."),"CAR_BOOKING",saved.id,"/car-assignments");
+
       publishRequestEdit();
       return saved;
     });
@@ -317,7 +324,7 @@ public class CarBookingService {
     if(returnLeg(b))throw AppException.conflict("INVALID_STATUS","Return trips are arranged by the Car Booking Manager.");
     if(b.status==CarBookingStatus.PENDING_APPROVAL){
       if(Objects.equals(b.requesterId,actor.getId()))return;
-    }else if(canManageCars(actor)||(eligibleReviewer(actor)&&Objects.equals(b.approvedById,actor.getId())))return;
+    }else if(canManageCars(actor)||(eligibleReviewer(actor)&&Objects.equals(b.approvedById,actor.getId())&&(employeeDirectory==null||employeeDirectory.canApprove(actor))))return;
     throw AppException.forbidden("Only the approving manager, Admin or Car Booking Manager can edit an approved request.");
   }
   /** An authorized edit does not revoke an existing approval or request another review. */
@@ -339,6 +346,7 @@ public class CarBookingService {
     validateFutureTimes(req.pickupAt(),end);
     validateRequesterWindow(b.requesterId,req.pickupAt(),end,Set.of(b.id));
     boolean assigned=b.status==CarBookingStatus.ASSIGNED;
+    Set<String> previousPassengers=PassengerAccess.recipients(b);
     if(assigned&&material){for(CarBooking m:tripMembers(b,activeBookings()))status(m,CarBookingStatus.ASSIGNED);}
     String before=scheduleText(b)+"; "+b.pickupLocation+" → "+b.destination+"; pax="+b.passengers+"; purpose="+b.purpose+"; status="+b.status;
     if(timeChanged||journeyChanged){setJourneyOptions(b,req);}
@@ -349,7 +357,43 @@ public class CarBookingService {
     log(saved,actor,"REQUEST_EDITED","Before: "+before+"; After: "+scheduleText(saved)+"; "+saved.pickupLocation+" → "+saved.destination+"; pax="+saved.passengers+"; purpose="+saved.purpose+"; status="+saved.status);
     notifications.notifyUser(saved.requesterId,NotificationType.CAR_REQUESTED,"Car request updated","Your approved car request was updated. Check the latest details.","CAR_BOOKING",saved.id,"/my-car-bookings");
     notifications.notifyCarManagersExcept(null,NotificationType.CAR_REQUESTED,"Car request updated",saved.requesterName+" has an updated approved request.","CAR_BOOKING",saved.id,"/car-assignments");
+    if(assigned){
+      mail.sendExcept(saved,"SCHEDULE_UPDATED",saved.requesterEmail,"Car request updated","Your trip details changed. "+(material?"The old vehicle assignment was withdrawn; dispatch will arrange a new one.":"Check the updated trip details."),"/my-car-bookings",actor);
+      mail.passengerChange(saved,"Shared car request updated",material?"The previous assignment was withdrawn. Check your updated trip details.":"Your trip details changed.",actor,previousPassengers);
+      if(material)mail.alertAdminsExcept(saved,"READY_TO_ASSIGN","Updated request - assignment needed","Please allocate a car and driver.",actor);
+    }
     publishRequestEdit();
+    return saved;
+  }
+  /** Fleet-only targeted reduction: preserves approval, schedule, ownership and assignments. */
+  public synchronized CarBooking removePassenger(String id,RemovePassengerRequest req,User actor){
+    requireCarManager(actor);
+    if(req==null||req.passengerIndex()==null||req.version()==null||note(req.reason()).isEmpty()||note(req.reason()).length()>500)
+      throw AppException.badRequest("INVALID_PASSENGER_REMOVAL","Passenger, current version and reason are required.");
+    return write(()->{
+      CarBooking b=get(id);checkVersion(b,req.version());int index=req.passengerIndex();
+      var remaining=PassengerRemovalPolicy.without(b,index);
+      // Validate all affected legs before saving any. Historical outbound legs are never rewritten.
+      CarBooking child=!returnLeg(b)&&Boolean.TRUE.equals(b.roundTrip)?bookings.findById(returnId(b)).orElse(null):null;
+      int childIndex=-1;List<PassengerDetail> childRemaining=null;
+      if(child!=null&&child.adminDeletedAt==null&&!CLOSED.contains(child.status)){
+        if(!Objects.equals(child.parentRequestId,b.id))throw AppException.conflict("RETURN_PASSENGER_MISMATCH","Return leg link is invalid. Review the booking before removing passengers.");
+        PassengerRemovalPolicy.requireUnstarted(child);
+        childIndex=PassengerRemovalPolicy.linkedIndex(b,child,index);
+        childRemaining=PassengerRemovalPolicy.without(child,childIndex);
+      }
+      CarBooking saved=applyPassengerRemoval(b,index,remaining,req.reason(),actor);
+      if(childRemaining!=null)applyPassengerRemoval(child,childIndex,childRemaining,req.reason(),actor);
+      publishRequestEdit();return saved;
+    });
+  }
+  private CarBooking applyPassengerRemoval(CarBooking b,int index,List<PassengerDetail> remaining,String reason,User actor){
+    PassengerDetail removed=b.passengerDetails.get(index);int before=b.passengers;
+    b.passengerDetails=remaining;b.passengers=remaining.size();
+    CarBooking saved=persist(b);
+    log(saved,actor,"PASSENGER_REMOVED","Passenger #"+(index+1)+": "+removed.fullName()+"; employee ID: "+note(removed.employeeId())+"; seats: "+before+" → "+saved.passengers+"; reason: "+note(reason));
+    notifications.notifyUser(saved.requesterId,NotificationType.CAR_REQUESTED,"Passenger list updated","A passenger was removed by the fleet team. Check the current passenger list.","CAR_BOOKING",saved.id,"/my-car-bookings");
+    mail.passengerRemoved(saved,removed,reason,actor);
     return saved;
   }
   public synchronized CarBooking reschedule(String id,RescheduleRequest req,User actor){
@@ -366,12 +410,14 @@ public class CarBookingService {
       }
       validateRequesterWindows(members,req.pickupAt(),req.returnAt());
       validateLinkedLegWindow(members,req.pickupAt(),req.returnAt());
+      if(members.stream().allMatch(m->Objects.equals(m.pickupAt,req.pickupAt())&&Objects.equals(m.returnAt,req.returnAt())&&!hasProposal(m)&&m.status!=CarBookingStatus.PENDING_ASSIGNMENT))return b;
       List<CarBooking> updated=new ArrayList<>();Map<String,String> prior=new HashMap<>();
       for(CarBooking m:members){prior.put(m.id,scheduleText(m));if(m.status==CarBookingStatus.ASSIGNED)rememberRequestedSchedule(m);else {m.requestedPickupAt=req.pickupAt();m.requestedReturnAt=req.returnAt();if(returnLeg(m))m.preferredReturnAt=req.pickupAt();}
         m.pickupAt=req.pickupAt();m.returnAt=req.returnAt();clearProposal(m);if(m.status==CarBookingStatus.PENDING_ASSIGNMENT)m.status=CarBookingStatus.APPROVED;updated.add(persist(m));}
       for(CarBooking m:updated){log(m,actor,"ADMIN_RESCHEDULED","Before: "+prior.get(m.id)+"; After: "+scheduleText(m)+"; Reason: "+reason);
         notifications.notifyUser(m.requesterId,NotificationType.CAR_REQUESTED,"Car schedule updated by "+reviewerRole(actor),scheduleText(m)+". "+reason,"CAR_BOOKING",m.id,"/my-car-bookings");
-        mail.send(m,"SCHEDULE_UPDATED",m.requesterEmail,"Car schedule updated by "+reviewerRole(actor),"New schedule: "+scheduleText(m)+". "+reason,"/my-car-bookings");
+        mail.sendExcept(m,"SCHEDULE_UPDATED",m.requesterEmail,"Car schedule updated by "+reviewerRole(actor),"Previous schedule: "+prior.get(m.id)+"; New schedule: "+scheduleText(m)+". "+reason,"/my-car-bookings",actor);
+        mail.passengerChange(m,"Shared car schedule updated","Previous schedule: "+prior.get(m.id)+"; New schedule: "+scheduleText(m),actor);
         if(m.managerId!=null)notifications.notifyUser(m.managerId,NotificationType.CAR_REQUESTED,"Car schedule updated by "+reviewerRole(actor),m.requesterName+"; "+scheduleText(m),"CAR_BOOKING",m.id,"/manager-approvals");}
       
       CarBooking saved=updated.stream().filter(m->Objects.equals(m.id,id)).findFirst().orElseThrow();
@@ -379,6 +425,17 @@ public class CarBookingService {
     });
   }
   public CarBooking read(String id,User user){CarBooking b=get(id);ensureCanRead(b,user);return b;}
+  // Read-only HR profile for this booking. Never accept an arbitrary email from the client,
+  // expose the directory record itself, or rewrite the booking's historical snapshot.
+  public record RequesterProfile(boolean matched,String fullName,String department,String designation,String company) {}
+  public RequesterProfile requesterProfile(String id,User actor){
+    CarBooking b=read(id,actor);
+    if(employeeDirectory!=null){
+      var employee=employeeDirectory.lookup(b.requesterEmail);
+      if(employee!=null&&employee.active())return new RequesterProfile(true,employee.fullName(),employee.department(),employee.designation(),employee.company());
+    }
+    return new RequesterProfile(false,b.requesterName,b.department,null,null);
+  }
   /** One calendar week for every enabled role; existing full-detail and mutation permissions are unchanged. */
   public List<CalendarEntry> calendar(String start,User user){
     if(user==null || !user.isEnabled() || user.getRole()==null || user.getId()==null)
@@ -397,12 +454,37 @@ public class CarBookingService {
         .toList();
   }
   public List<CarBooking> mine(User user){return bookings.findByRequesterIdOrderByCreatedAtDesc(user.getId());}
+  private boolean passengerCanTrack(CarBooking b,User user){return user!=null&&user.isEnabled()&&PassengerAccess.canTrack(b,user.getId(),user.getEmail());}
+  public List<CarBooking> shared(User user){
+    if(user==null||!user.isEnabled()||user.getId()==null)throw AppException.forbidden("Sign in to view shared trips.");
+    String email=PassengerAccess.email(user.getEmail());if(email.isEmpty())return List.of();
+    return bookings.findSharedByPassengerEmail(email).stream().filter(b->passengerCanTrack(b,user)).map(PassengerAccess::trackingView).toList();
+  }
   public List<CarBooking> managerInbox(User user){
     if(!user.isEnabled())return List.of();
     if(canManageCars(user))return bookings.findAllByOrderByCreatedAtDesc().stream().filter(b->!returnLeg(b)).toList();
-    if(!eligibleReviewer(user))return List.of();
+    if(!eligibleReviewer(user)||(employeeDirectory!=null&&!employeeDirectory.canApprove(user)))return List.of();
     String email=note(user.getEmail());
     return bookings.findForManager(user.getId(),email.isEmpty()?"(?!)":"^\\s*"+Pattern.quote(email)+"\\s*$").stream().filter(b->!returnLeg(b)&&designatedManager(b,user)).toList();
+  }
+  public List<CarBooking> pendingWithoutApprover(User actor){
+    if(actor.getRole()!=Role.ADMIN||!actor.isEnabled())throw AppException.forbidden("Admin permission required.");
+    if(employeeDirectory==null)return List.of();
+    Map<String,Boolean> active=new HashMap<>();
+    return bookings.findByStatusInOrderByCreatedAtDesc(List.of(CarBookingStatus.PENDING_APPROVAL)).stream().filter(b->!returnLeg(b)&&!active.computeIfAbsent(note(b.managerEmail).toLowerCase(Locale.ROOT),employeeDirectory::isSelectableApprover)).toList();
+  }
+  public synchronized CarBooking reassignApprover(String id,String email,Long version,User actor){
+    if(actor.getRole()!=Role.ADMIN||!actor.isEnabled())throw AppException.forbidden("Admin permission required.");
+    return write(()->{CarBooking b=get(id);status(b,CarBookingStatus.PENDING_APPROVAL);checkVersion(b,version);
+      User requester=new User();requester.setId(b.requesterId);requester.setEmail(b.requesterEmail);
+      String next=normalizeManagerEmail(email,requester);if(employeeDirectory!=null)employeeDirectory.requireManager(next,requester);
+      User manager=resolveManager(next,requester);String previous=b.managerEmail;
+      b.managerEmail=next;b.managerId=manager==null?null:manager.getId();CarBooking saved=persist(b);
+      log(saved,actor,"MANAGER_REASSIGNED","Previous: "+note(previous)+"; New: "+next);
+      if(manager!=null)notifications.notifyUser(manager.getId(),NotificationType.CAR_REQUESTED,"Car request awaiting approval",saved.requesterName+" requested a car.","CAR_BOOKING",saved.id,"/manager-approvals");
+      mail.send(saved,"MANAGER_REVIEW",next,"Car request awaiting your approval",saved.requesterName+" submitted a car request. Sign in to approve or reject.","/manager-approvals");
+      publishApprovalChange();return saved;
+    });
   }
   public List<CarBooking> adminList(User user){requireCarManager(user);return bookings.findAllByOrderByCreatedAtDesc();}
   private static final List<CarBookingStatus> CLOSED = List.of(CarBookingStatus.COMPLETED, CarBookingStatus.UNABLE_TO_ASSIGN, CarBookingStatus.CANCELLED, CarBookingStatus.REJECTED);
@@ -452,8 +534,9 @@ public class CarBookingService {
     String reviewer=reviewerRole(actor);
     notifications.notifyUser(b.requesterId,NotificationType.CAR_APPROVED,reviewer+" approved your request","Admin Team will arrange your vehicle.","CAR_BOOKING",b.id,"/my-car-bookings");
     notifications.notifyCarManagersExcept(null,NotificationType.CAR_APPROVED,"Car assignment needed",b.requesterName+" is awaiting car assignment.","CAR_BOOKING",b.id,"/car-assignments");
-    mail.send(b,"APPROVED",b.requesterEmail,reviewer+" approved your car request","Admin Team will now assign a car and driver.","/my-car-bookings");
-    mail.alertAdmins(b,"READY_TO_ASSIGN","Car request approved - assignment needed","Please allocate a car and driver.");publishApprovalChange();return b;
+    // A manual approval is a single decision for the entire journey, including its return leg.
+    mail.send(b,"APPROVED",b.requesterEmail,"Car request approved",reviewer+" approved your request. Admin Team will now assign a car and driver.","/my-car-bookings");
+    mail.alertAdminsExcept(b,"READY_TO_ASSIGN","Car request approved - assignment needed","Please allocate a car and driver.",actor);publishApprovalChange();return b;
     });
   }
   public synchronized CarBooking reject(String id,String reason,User actor){return rejectInternal(id,reason,actor,null,false);}
@@ -465,8 +548,7 @@ public class CarBookingService {
     b.managerNote=required(reason,"Rejection reason");b.status=CarBookingStatus.REJECTED;b.rejectedAt=LocalDateTime.now(clock);b=persist(b);
     String override=reviewAuditNote(b,actor);
     log(b,actor,"REJECTED",override.isEmpty()?b.managerNote:override+"; Reason: "+b.managerNote);
-    notifications.notifyUser(b.requesterId,NotificationType.CAR_REJECTED,"Car request rejected",b.managerNote,"CAR_BOOKING",b.id,"/my-car-bookings");mail.send(b,"REJECTED",b.requesterEmail,"Car request rejected",b.managerNote,"/my-car-bookings");
-    mail.alertAdmins(b,"REJECTED_ADMIN",reviewerRole(actor)+" rejected car request",b.managerNote);publishApprovalChange();return b;
+    notifications.notifyUser(b.requesterId,NotificationType.CAR_REJECTED,"Car request rejected",b.managerNote,"CAR_BOOKING",b.id,"/my-car-bookings");mail.send(b,"REJECTED",b.requesterEmail,"Car request rejected",b.managerNote,"/my-car-bookings");publishApprovalChange();return b;
     });
   }
   private List<CarBooking> activeBookings(){return bookings.findByStatusInOrderByCreatedAtDesc(List.of(CarBookingStatus.ASSIGNED,CarBookingStatus.IN_PROGRESS));}
@@ -504,7 +586,7 @@ public class CarBookingService {
       // A future reservation is allowed for either trip type; this does not release resources.
       if(!start.isAfter(now)&&group.stream().anyMatch(b->b.status==CarBookingStatus.IN_PROGRESS ||
           (b.status==CarBookingStatus.ASSIGNED && b.pickupAt!=null && !b.pickupAt.isAfter(now))))
-        throw AppException.conflict("RESOURCE_NOT_ENDED","Vehicle or driver has an unfinished trip. Admin must end the trip before assigning these resources for an immediate departure.");
+        throw AppException.conflict("RESOURCE_NOT_ENDED","Vehicle or driver has an unfinished trip. End the trip before assigning these resources for an immediate departure.");
       if(group.stream().anyMatch(b->b.pickupAt==null||b.returnAt==null||!b.returnAt.isAfter(b.pickupAt)))
         throw AppException.conflict("SCHEDULE_CONFLICT","Vehicle or driver has an invalid existing schedule. Correct it before assigning resources.");
       if(startOf(group).isBefore(end) && start.isBefore(endOf(group)))throw AppException.conflict("SCHEDULE_CONFLICT","Vehicle or driver already assigned during the shared trip's reserved time.");
@@ -541,7 +623,10 @@ public class CarBookingService {
     String timeChange=Objects.equals(previousPickup,b.pickupAt)&&Objects.equals(previousReturn,b.returnAt)?"":"; Previous pickup: "+previousPickup+"; Previous return: "+previousReturn+"; Confirmed departure: "+b.pickupAt+"; Confirmed return: "+b.returnAt;
     log(b,actor,action,v.plateNumber+" / "+d.fullName+" / Trip: "+tripKey(b)+"; Schedule: "+scheduleText(b)+timeChange);
     notifications.notifyUser(b.requesterId,NotificationType.CAR_ASSIGNED,"Car and driver assigned",v.plateNumber+" / "+d.fullName+"; Departure: "+b.pickupAt+"; Estimated arrival: "+b.returnAt,"CAR_BOOKING",b.id,"/my-car-bookings");
-    mail.send(b,"ASSIGNED",b.requesterEmail,"Car and driver confirmed","Vehicle: "+v.plateNumber+" ("+v.name+"); Driver: "+d.fullName+"; Phone: "+note(d.phone)+"; Confirmed departure: "+b.pickupAt+"; Estimated arrival: "+b.returnAt+". "+note(b.assignmentNote),"/my-car-bookings");
+    String heading=action.equals("TRIP_RESOURCES_CHANGED")?"Car assignment updated":returnLeg(b)?"Return car assignment confirmed":"Car and driver confirmed";
+    String message="Vehicle: "+v.plateNumber+" ("+v.name+"); Driver: "+d.fullName+"; Phone: "+note(d.phone)+"; Confirmed departure: "+b.pickupAt+"; Estimated arrival: "+b.returnAt+". "+note(b.assignmentNote);
+    mail.sendExcept(b,"ASSIGNED",b.requesterEmail,heading,message,"/my-car-bookings",actor);
+    mail.passengerAssigned(b,heading,actor);
   }
 
   private boolean hasProposal(CarBooking b){return b.proposedPickupAt!=null || b.proposedReturnAt!=null;}
@@ -643,7 +728,7 @@ public class CarBookingService {
       saved.add(persist(b));}
     for(CarBooking b:saved){
       if(oldResources.containsKey(b.id))log(b,actor,"TRIP_MERGED","Before: "+oldResources.get(b.id)+"; After: Trip: "+tripKey(b)+"; "+resourceSnapshot(b));
-      notifyAssignment(b,v,d,actor,incomingIds.contains(b.id)?"ADDED_TO_TRIP":"SHARED_TRIP_UPDATED",oldStart.get(b.id),oldEnd.get(b.id));
+      if(incomingIds.contains(b.id)||!Objects.equals(oldStart.get(b.id),b.pickupAt)||!Objects.equals(oldEnd.get(b.id),b.returnAt))notifyAssignment(b,v,d,actor,incomingIds.contains(b.id)?"ADDED_TO_TRIP":"SHARED_TRIP_UPDATED",oldStart.get(b.id),oldEnd.get(b.id));
     }
     return saved.stream().filter(b->Objects.equals(b.id,id)).findFirst().orElseThrow();
     });
@@ -660,6 +745,7 @@ public class CarBookingService {
     for(CarBooking member:members)status(member,CarBookingStatus.ASSIGNED);
     String previousDriver=anchor.driverId;Vehicle v=vehicle(vehicleId);Driver d=driver(driverId==null?previousDriver:driverId);validateResources(v,d);
     validateCapacity(members.stream().mapToLong(m->m.passengers).sum(),v);
+    if(members.stream().allMatch(m->Objects.equals(m.vehicleId,v.id)&&Objects.equals(m.driverId,d.id)))return members;
     Set<String> excluded=new HashSet<>();members.forEach(m->excluded.add(m.id));validateSchedule(members,v,d,all,excluded);
     List<CarBooking> saved=new ArrayList<>();for(CarBooking b:members){String before=resourceSnapshot(b);setAssignment(b,v,d,tripKey(anchor),b.assignmentNote);CarBooking changed=persist(b);saved.add(changed);log(changed,actor,"RESOURCE_CHANGE_DETAIL","Before: "+before+"; After: "+resourceSnapshot(changed));}
     for(CarBooking b:saved)notifyAssignment(b,v,d,actor,"TRIP_RESOURCES_CHANGED");
@@ -705,7 +791,7 @@ public class CarBookingService {
         String before=resourceSnapshot(m);setAssignment(m,p.vehicle(),p.driver(),key,m.assignmentNote);
         if(r.future()&&Objects.equals(m.recurringScheduleId,scheduleId)){if(changeVehicle)m.preferredVehicleId=p.vehicle().id;if(changeDriver)m.preferredDriverId=p.driver().id;}
         CarBooking saved=persist(m);log(saved,actor,"SCHEDULE_RESOURCES_CHANGED","Scope: "+(r.future()?"future":"single")+"; Before: "+before+"; After: "+resourceSnapshot(saved)+"; Reason: "+reason);
-        notifyAssignment(saved,p.vehicle(),p.driver(),actor,"TRIP_RESOURCES_CHANGED");
+        if(!before.equals(resourceSnapshot(saved)))notifyAssignment(saved,p.vehicle(),p.driver(),actor,"TRIP_RESOURCES_CHANGED");
       }}
       if(r.future()){
         boolean returning=returnLeg(anchor);
@@ -776,13 +862,15 @@ public class CarBookingService {
     if(req.proposedPickupAt()!=null && req.responseDeadline().isAfter(req.proposedPickupAt()))throw AppException.badRequest("INVALID_DEADLINE","Response deadline cannot be after proposed pickup.");
     if(hasProposal(b)&&req.proposedPickupAt()==null)throw AppException.conflict("AWAITING_USER_CONFIRMATION","Provide a revised proposal or close the request; do not silently bypass confirmation.");
     if(req.proposedPickupAt()!=null)validateRequesterWindow(b.requesterId,req.proposedPickupAt(),req.proposedReturnAt(),Set.of(b.id));
-    b.pendingReason=required(req.reason(),"Pending reason");b.responseDeadline=req.responseDeadline();
+    String pendingReason=required(req.reason(),"Pending reason");
+    if(b.status==CarBookingStatus.PENDING_ASSIGNMENT&&Objects.equals(b.pendingReason,pendingReason)&&Objects.equals(b.responseDeadline,req.responseDeadline())&&Objects.equals(b.proposedPickupAt,req.proposedPickupAt())&&Objects.equals(b.proposedReturnAt,req.proposedReturnAt()))return b;
+    b.pendingReason=pendingReason;b.responseDeadline=req.responseDeadline();
     b.proposedPickupAt=req.proposedPickupAt();b.proposedReturnAt=req.proposedReturnAt();
     b.status=CarBookingStatus.PENDING_ASSIGNMENT;b=persist(b);
     log(b,actor,"PENDING_ASSIGNMENT",b.pendingReason);
     notifications.notifyUser(b.requesterId,NotificationType.CAR_PENDING,"Car assignment pending",b.pendingReason,"CAR_BOOKING",b.id,"/my-car-bookings");
     String suggestion=b.proposedPickupAt==null?"":". Proposed new time: "+b.proposedPickupAt+" to "+b.proposedReturnAt+". Sign in to accept or decline.";
-    mail.send(b,"PENDING",b.requesterEmail,"Car assignment pending",b.pendingReason+suggestion+". Reply by: "+b.responseDeadline,"/my-car-bookings");return b;
+    if(hasProposal(b))mail.sendExcept(b,"PENDING",b.requesterEmail,"Proposed schedule change",b.pendingReason+suggestion+". Reply by: "+b.responseDeadline,"/my-car-bookings",actor);return b;
     });
   }
   public synchronized CarBooking acceptProposal(String id,User actor){
@@ -795,7 +883,7 @@ public class CarBookingService {
     b.pickupAt=b.proposedPickupAt;b.returnAt=b.proposedReturnAt;b.requestedPickupAt=b.pickupAt;b.requestedReturnAt=b.returnAt;b.proposedPickupAt=null;b.proposedReturnAt=null;
     b.pendingReason=null;b.responseDeadline=null;b.status=CarBookingStatus.APPROVED;b=persist(b);
     log(b,actor,"PROPOSAL_ACCEPTED","Requester accepted new travel time.");
-    mail.alertAdmins(b,"PROPOSAL_ACCEPTED","New trip time accepted","Requester accepted the proposed trip time. Please assign a car and driver.");return b;
+    mail.alertAdminsExcept(b,"PROPOSAL_ACCEPTED","New trip time accepted","Requester accepted the proposed trip time. Please assign a car and driver.",actor);return b;
     });
   }
   public synchronized CarBooking declineProposal(String id,User actor){
@@ -806,7 +894,7 @@ public class CarBookingService {
     if(b.responseDeadline==null || !b.responseDeadline.isAfter(LocalDateTime.now(clock)) || !b.proposedPickupAt.isAfter(LocalDateTime.now(clock)))throw AppException.conflict("PROPOSAL_EXPIRED","The response deadline has passed. Ask Admin for a new proposal.");
     b.proposedPickupAt=null;b.proposedReturnAt=null;b.responseDeadline=null;b.pendingReason="Requester declined the suggested time. Admin must find another option.";b=persist(b);
     log(b,actor,"PROPOSAL_DECLINED",b.pendingReason);
-    mail.alertAdmins(b,"PROPOSAL_DECLINED","Proposed trip time declined","Requester declined the proposed time. Please find another car or send a final response.");return b;
+    mail.alertAdminsExcept(b,"PROPOSAL_DECLINED","Proposed trip time declined","Requester declined the proposed time. Please find another car or send a final response.",actor);return b;
     });
   }
   public synchronized CarBooking unable(String id,String reason,User actor){
@@ -815,7 +903,8 @@ public class CarBookingService {
     if(returnLeg(b))throw AppException.conflict("INVALID_STATUS","Keep the passenger waiting or confirm self-arranged return.");
     b.closedReason=required(reason,"Closure reason");b.status=CarBookingStatus.UNABLE_TO_ASSIGN;b=persist(b);cancelAdvanceReturn(b,actor,"Outbound unable to assign");
     log(b,actor,"UNABLE_TO_ASSIGN",b.closedReason);
-    notifications.notifyUser(b.requesterId,NotificationType.CAR_REJECTED,"Unable to arrange a vehicle",b.closedReason,"CAR_BOOKING",b.id,"/my-car-bookings");mail.send(b,"UNABLE_TO_ASSIGN",b.requesterEmail,"Unable to arrange a vehicle",b.closedReason,"/my-car-bookings");return b;
+    notifications.notifyUser(b.requesterId,NotificationType.CAR_REJECTED,"Unable to arrange a vehicle",b.closedReason,"CAR_BOOKING",b.id,"/my-car-bookings");mail.sendExcept(b,"UNABLE_TO_ASSIGN",b.requesterEmail,"Unable to arrange a vehicle",b.closedReason,"/my-car-bookings",actor);
+    mail.passengerChange(b,"Unable to arrange shared car",b.closedReason,actor);return b;
     });
   }
   // Query outside the write gate; each candidate is re-read inside the same gate used by manual operations.
@@ -902,7 +991,7 @@ public class CarBookingService {
       RecurringSchedule schedule=parent.recurringScheduleId==null?null:recurringSchedules.findById(parent.recurringScheduleId).orElse(null);
       if(schedule==null||!schedule.active||schedule.deletedAt!=null||!RecurringSchedulePolicy.advanceReturnDue(parent,LocalDateTime.now(clock)))return null;
       CarBooking leg=ensureReturnLeg(parent);
-      if(leg!=null)tryScheduledAssignmentInside(leg,schedule);
+      if(leg!=null){tryScheduledAssignmentInside(leg,schedule);notifyReturnNeeded(leg);}
       return null;
     });
   }
@@ -912,7 +1001,8 @@ public class CarBookingService {
     if(leg==null||!Boolean.TRUE.equals(leg.advanceScheduledReturn)||!List.of(CarBookingStatus.APPROVED,CarBookingStatus.PENDING_ASSIGNMENT,CarBookingStatus.ASSIGNED).contains(leg.status))return;
     String before=resourceSnapshot(leg);leg.status=CarBookingStatus.CANCELLED;leg.cancelledAt=LocalDateTime.now(clock);leg.closedReason=reason;clearProposal(leg);
     CarBooking saved=persist(leg);log(saved,actor,"RETURN_CANCELLED_WITH_OUTBOUND",reason+"; "+before);
-    mail.send(saved,"CANCELLED",saved.requesterEmail,"Return trip cancelled",reason,"/my-car-bookings");
+    mail.sendExcept(saved,"CANCELLED",saved.requesterEmail,"Return trip cancelled",reason,"/my-car-bookings",actor);
+    mail.passengerChange(saved,"Return trip cancelled",reason,actor);
   }
   private CarBooking ensureReturnLeg(CarBooking parent){
     if(!Boolean.TRUE.equals(parent.roundTrip)||returnLeg(parent))return null;
@@ -931,7 +1021,7 @@ public class CarBookingService {
           clearAssignment(existing);clearProposal(existing);existing.status=CarBookingStatus.APPROVED;existing.requestedPickupAt=null;existing.requestedReturnAt=null;existing.preferredReturnAt=null;
           existing.pickupAt=parent.completedAt;existing.returnAt=parent.completedAt.plusHours(1);existing.scheduleAutoAssignmentFailure="Outbound arrived after planned return; arrange a new return time.";
           CarBooking saved=persist(existing);log(saved,schedulerActor(),"RETURN_REPLAN_REQUIRED","Before: "+before+"; outbound arrived: "+parent.completedAt);
-          notifications.notifyCarManagersExcept(null,NotificationType.CAR_REQUESTED,"Return needs rescheduling",saved.requesterName+" arrived after the planned return time.","CAR_BOOKING",saved.id,"/car-assignments");return saved;
+          notifications.notifyCarManagersExcept(null,NotificationType.CAR_REQUESTED,"Return needs rescheduling",saved.requesterName+" arrived after the planned return time.","CAR_BOOKING",saved.id,"/car-assignments");mail.send(saved,"ASSIGNMENT_WITHDRAWN",saved.requesterEmail,"Return trip needs rescheduling","Outbound arrived after the planned return; the previous assignment is no longer valid.","/my-car-bookings");mail.passengerChange(saved,"Return trip needs rescheduling","The previous return assignment is no longer valid.",null);return saved;
         }
         return persist(existing);
       }
@@ -967,7 +1057,10 @@ public class CarBookingService {
     return saved;
   }
   List<String> completedRoundTripIds(){return bookings.findByRoundTripTrueAndStatus(CarBookingStatus.COMPLETED).stream().filter(b->!returnLeg(b)).map(b->b.id).toList();}
-  synchronized void recoverReturnLeg(String id){write(()->{ensureReturnLeg(get(id));return null;});}
+  private void notifyReturnNeeded(CarBooking leg){
+    if(leg!=null&&leg.status==CarBookingStatus.APPROVED)mail.returnAssignmentRequired(leg);
+  }
+  synchronized void recoverReturnLeg(String id){write(()->{CarBooking leg=ensureReturnLeg(get(id));if(leg!=null&&(!Boolean.TRUE.equals(leg.advanceScheduledReturn)||(leg.scheduleAutoAssignmentFailure!=null&&leg.scheduleAutoAssignmentFailure.startsWith("Outbound arrived after planned return"))))notifyReturnNeeded(leg);return null;});}
   public synchronized CarBooking selfReturn(String id,DeleteBookingRequest req,User actor){
     return write(()->{
       requireCarManager(actor);CarBooking leg=get(id);checkVersion(leg,req.version());
@@ -976,12 +1069,12 @@ public class CarBookingService {
       status(leg,CarBookingStatus.APPROVED,CarBookingStatus.PENDING_ASSIGNMENT);
       String reason=required(req.reason(),"Reason");leg.selfReturnAt=LocalDateTime.now(clock);leg.closedReason=reason;clearProposal(leg);leg.status=CarBookingStatus.CANCELLED;
       CarBooking saved=persist(leg);log(saved,actor,"SELF_RETURN","Return arranged independently: "+reason);
-      notifications.notifyUser(saved.requesterId,NotificationType.CAR_COMPLETED,"Request completed","Return arranged independently.","CAR_BOOKING",saved.id,"/my-car-bookings");return saved;
+      notifications.notifyUser(saved.requesterId,NotificationType.CAR_COMPLETED,"Request completed","Return arranged independently.","CAR_BOOKING",saved.id,"/my-car-bookings");mail.sendExcept(saved,"CANCELLED",saved.requesterEmail,"Return arranged independently",reason,"/my-car-bookings",actor);mail.passengerChange(saved,"Return arranged independently",reason,actor);return saved;
     });
   }
   public synchronized CarBooking finish(String id,FinishTripRequest req,User actor){
     return write(()->{
-    if(actor==null || !actor.isEnabled() || actor.getRole()!=Role.ADMIN)throw AppException.forbidden("Only Admin can end a trip.");
+    requireCarManager(actor);
     CarBooking b=get(id);status(b,CarBookingStatus.IN_PROGRESS);
     List<CarBooking> members=tripMembers(b,activeBookings());for(CarBooking m:members)status(m,CarBookingStatus.IN_PROGRESS);
     LocalDateTime now=LocalDateTime.now(clock);CarBooking result=b;
@@ -993,6 +1086,7 @@ public class CarBookingService {
       log(saved,actor,"END_TRIP","Driver reported completion at "+actual+". Recorded at "+now+". "+completionNote);
       if(Boolean.TRUE.equals(saved.roundTrip)&&!returnLeg(saved)){
         CarBooking leg=ensureReturnLeg(saved);
+        notifyReturnNeeded(leg);
         boolean assigned=leg!=null&&leg.status==CarBookingStatus.ASSIGNED;
         String returnMessage=leg==null?"Fixed return will be generated before its departure day.":assigned?"Return transport already assigned.":"Waiting for return transport.";
         String reference=leg==null?saved.id:leg.id;
@@ -1001,8 +1095,8 @@ public class CarBookingService {
         if(leg!=null&&!assigned)notifications.notifyCarManagersExcept(null,NotificationType.CAR_REQUESTED,"Waiting for return",saved.requesterName+" is waiting for return transport.","CAR_BOOKING",leg.id,"/car-assignments");
         // Existing completion template may imply the entire request is finished; do not send it for outbound only.
       }else{
-        notifications.notifyUser(saved.requesterId,NotificationType.CAR_COMPLETED,"Trip completed","Admin Team closed your trip.","CAR_BOOKING",saved.id,"/my-car-bookings");
-        mail.send(saved,"COMPLETED",saved.requesterEmail,"Your car trip is completed","Admin Team has closed the trip. Actual completion: "+actual+".","/my-car-bookings");
+        notifications.notifyUser(saved.requesterId,NotificationType.CAR_COMPLETED,"Trip completed","Your trip has been closed.","CAR_BOOKING",saved.id,"/my-car-bookings");
+        
       }}return result;
     });
   }
@@ -1038,7 +1132,8 @@ public class CarBookingService {
       m.status=CarBookingStatus.APPROVED;CarBooking changed=persist(m);saved.add(changed);
       log(changed,actor,"REMOVED_FROM_TRIP","Previous trip: "+previousTrip+"; vehicle: "+oldVehicle+"; driver: "+oldDriver);
       notifications.notifyUser(changed.requesterId,NotificationType.CAR_ASSIGNED,"Vehicle assignment withdrawn","Admin will arrange another trip.","CAR_BOOKING",changed.id,"/my-car-bookings");
-      mail.send(changed,"ASSIGNMENT_WITHDRAWN",changed.requesterEmail,"Vehicle assignment withdrawn","Your request is approved and waiting for another vehicle.","/my-car-bookings");
+      mail.sendExcept(changed,"ASSIGNMENT_WITHDRAWN",changed.requesterEmail,"Vehicle assignment withdrawn","Your request is approved and waiting for another vehicle.","/my-car-bookings",actor);
+    mail.passengerChange(changed,"Shared car assignment withdrawn","The previous vehicle assignment is no longer valid.",actor);
     }
     if(appEvents!=null)appEvents.publish("CAR_ASSIGNMENT_WITHDRAWN");
     return saved;
@@ -1077,9 +1172,10 @@ public class CarBookingService {
     log(b,actor,deleted?"ADMIN_DELETED":"CANCELLED",deleted?"Previous status: "+previous+"; Reason: "+b.adminDeleteReason:"");
     notifications.notifyUser(b.requesterId,NotificationType.CAR_CANCELLED,title,description,"CAR_BOOKING",b.id,"/my-car-bookings");
     notifications.notifyCarManagersExcept(null,NotificationType.CAR_CANCELLED,title,b.requesterName+" — "+description,"CAR_BOOKING",b.id,"/car-assignments");
-    mail.send(b,"CANCELLED",b.requesterEmail,title,description,"/my-car-bookings");
-    if(!note(b.managerEmail).isEmpty())mail.send(b,"CANCELLED_MANAGER",b.managerEmail,title,description,"/manager-approvals");
-    mail.alertAdmins(b,"CANCELLED_ADMIN",title,description+" Other passengers on the shared trip are unaffected.");return b;
+    mail.sendExcept(b,"CANCELLED",b.requesterEmail,title,description,"/my-car-bookings",actor);
+    mail.passengerChange(b,"Shared car request cancelled",description,actor);
+    if(previous==CarBookingStatus.PENDING_APPROVAL&&!note(b.managerEmail).isEmpty())mail.sendExcept(b,"CANCELLED_MANAGER",b.managerEmail,title,description,"/manager-approvals",actor);
+    if(previous!=CarBookingStatus.PENDING_APPROVAL)mail.alertAdminsExcept(b,"CANCELLED_ADMIN",title,description+" Other passengers on the shared trip are unaffected.",actor);return b;
   }
   public record VehiclePhoto(String base64) {}
   public VehiclePhoto vehiclePhoto(String id,User actor){
@@ -1087,7 +1183,7 @@ public class CarBookingService {
     return new VehiclePhoto(vehicles.findById(id).orElseThrow(()->AppException.notFound("Vehicle not found.")).photoBase64);
   }
   public VehiclePhoto bookingVehiclePhoto(String bookingId,User actor){
-    CarBooking booking=read(bookingId,actor);
+    CarBooking booking=get(bookingId);if(!passengerCanTrack(booking,actor))ensureCanRead(booking,actor);
     if(booking.vehicleId==null)return new VehiclePhoto(null);
     return new VehiclePhoto(vehicles.findById(booking.vehicleId).map(v->v.photoBase64).orElse(null));
   }

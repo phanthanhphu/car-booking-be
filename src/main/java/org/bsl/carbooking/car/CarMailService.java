@@ -10,6 +10,8 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.time.Clock;
 import java.util.*;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 @Service
 public class CarMailService {
@@ -25,31 +27,129 @@ public class CarMailService {
   private RecurringScheduleRepository schedules;
   @org.springframework.beans.factory.annotation.Autowired
   void configureSchedules(RecurringScheduleRepository repository){this.schedules=repository;}
-  // Emails are queued via the original MongoDB outbox and sent by its SMTP worker.
-  // A broken SMTP configuration is logged, never mistaken for a successfully delivered email.
-  public void send(CarBooking b,String event,String recipient,String heading,String message,String action){
-    try {
-      if(RecurringSchedulePolicy.driverMail(event))return;
-      if(b.recurringScheduleId!=null && RecurringSchedulePolicy.suppressRequester(schedules==null?null:schedules.findById(b.recurringScheduleId).orElse(null),b,recipient))return;
-      if (!config.isMailEnabled()){log.warn("Car mail disabled: {} {}",b.id,event);return;}
-      if(recipient==null || !recipient.trim().matches("(?i)^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$"))return;
-      Optional<MailSenderIdentity> opt=config.defaultCarSender();
-      if(opt.isEmpty()){log.warn("No valid default car SMTP sender for {}",event);return;}
-      MailSenderIdentity sender=opt.get();
-      String root=config.bookingWebsiteUrl(url);
-      var rendered=templates.render(b,event,heading,message,action,root);
-      MailOutboxMessage mail=new MailOutboxMessage();
-      mail.setEventKey("car:"+b.id+":"+event+":"+UUID.randomUUID());
-      mail.setBookingId(b.id);mail.setEventType("CAR_"+event);
-      mail.setSenderId(sender.getId());mail.setFromEmail(sender.getEmail());mail.setFromName(sender.getDisplayName());
-      mail.setRecipientEmail(recipient.trim());mail.setSubject(rendered.subject());
-      mail.setHtmlBody(rendered.html());mail.setNextAttemptAt(LocalDateTime.now(clock));outbox.save(mail);
-    } catch (RuntimeException e){log.error("Car mail queue failed for booking {} event {}: {}",b.id,event,e.toString(),e);}
+
+  // Scope is inside the existing write gate, including its optional Mongo transaction.
+  // Do not send intermediate events from an operation that throws.
+  private record Intent(CarMailService service,CarBooking booking,String event,String template,String recipient,String heading,String message,String action,String stableKey,String recipientName){}
+  private static final ThreadLocal<List<Intent>> CURRENT=new ThreadLocal<>();
+  static <T> T inOperation(Supplier<T> work){
+    if(CURRENT.get()!=null)return work.get();
+    List<Intent> pending=new ArrayList<>();CURRENT.set(pending);
+    try{T result=work.get();flush(pending);return result;}finally{CURRENT.remove();}
   }
-  public void alertAdmins(CarBooking b,String event,String heading,String message){
+  private static boolean compatible(Intent a,Intent b){
+    return a.service==b.service&&a.recipient.equals(b.recipient)&&CarMailPolicy.family(a.event).equals(CarMailPolicy.family(b.event))&&CarMailPolicy.related(a.booking.id,a.booking.parentRequestId,a.booking.tripId,b.booking.id,b.booking.parentRequestId,b.booking.tripId);
+  }
+  private static void flush(List<Intent> pending){
+    List<List<Intent>> groups=new ArrayList<>();
+    for(Intent item:pending){
+      List<Intent> group=new ArrayList<>();group.add(item);
+      for(Iterator<List<Intent>> it=groups.iterator();it.hasNext();){List<Intent> old=it.next();if(old.stream().anyMatch(x->compatible(x,item))){group.addAll(old);it.remove();}}
+      groups.add(group);
+    }
+    for(var group:groups){group.sort(Comparator.<Intent>comparingInt(x->CarMailPolicy.priority(x.event)).thenComparing(x->x.booking.parentRequestId!=null));group.get(0).service.deliver(group);}
+  }
+  private static String actorEmail(User actor){return actor==null?null:actor.getEmail();}
+  private boolean allowed(CarBooking b,String event,String recipient){
+    if(RecurringSchedulePolicy.driverMail(event))return false;
+    if(b.recurringScheduleId!=null && RecurringSchedulePolicy.suppressRequester(schedules==null?null:schedules.findById(b.recurringScheduleId).orElse(null),b,recipient))return false;
+    return !recipient.isBlank()&&PassengerAccess.validOptionalEmail(recipient);
+  }
+  private void queue(CarBooking b,String event,String template,String recipient,String heading,String message,String action,String stableKey,String recipientName){
+    try{
+      recipient=PassengerAccess.email(recipient);
+      if(!allowed(b,event,recipient))return;
+      if(stableKey!=null&&outbox.existsByEventKey(stableKey))return;
+      // Freeze the mail view now: later saves in this operation must not change a prior intent.
+      CarBooking snapshot=copy(b);
+      Intent item=new Intent(this,snapshot,event,template,recipient,heading,message,action,stableKey,recipientName);
+      List<Intent> pending=CURRENT.get();if(pending==null)flush(List.of(item));else pending.add(item);
+    }catch(RuntimeException e){log.error("Car mail preparation failed for booking {} event {}",b.id,event,e);}
+  }
+  private static CarBooking copy(CarBooking b){
+    CarBooking v=PassengerAccess.trackingView(b);
+    v.requesterEmail=b.requesterEmail;v.managerEmail=b.managerEmail;v.department=b.department;v.purpose=b.purpose;v.tripId=b.tripId;v.recurringScheduleId=b.recurringScheduleId;
+    v.assignmentNote=b.assignmentNote;v.managerNote=b.managerNote;v.pendingReason=b.pendingReason;v.closedReason=b.closedReason;
+    v.passengerDetails=b.passengerDetails==null?null:b.passengerDetails.stream().filter(Objects::nonNull).toList();return v;
+  }
+  public void send(CarBooking b,String event,String recipient,String heading,String message,String action){queue(b,event,event,recipient,heading,message,action,null,null);}
+  public void sendExcept(CarBooking b,String event,String recipient,String heading,String message,String action,User actor){if(!CarMailPolicy.sameEmail(recipient,actorEmail(actor)))send(b,event,recipient,heading,message,action);}
+  private static String legKey(CarBooking b){return (b.parentRequestId==null?"out:":"return:")+(b.tripId==null?b.id:b.tripId);}
+  private static String summary(CarBooking b){return (b.parentRequestId!=null?"Return leg":Boolean.TRUE.equals(b.roundTrip)?"Outbound leg":"One way")+": "+Objects.toString(b.pickupLocation,"")+" → "+Objects.toString(b.destination,"")+"; Pickup: "+CarMailTemplateRenderer.val(b.pickupAt)+"; Estimated arrival: "+CarMailTemplateRenderer.val(b.returnAt)+"; Car: "+Objects.toString(b.assignedVehiclePlate,"")+"; Driver: "+Objects.toString(b.assignedDriverName,"")+"; Phone: "+Objects.toString(b.assignedDriverPhone,"");}
+  private void deliver(List<Intent> group){
+    Intent first=group.get(0);CarBooking b=first.booking;
+    try{
+      if(!config.isMailEnabled()){log.warn("Car mail disabled: {} {}",b.id,first.event);return;}
+      Optional<MailSenderIdentity> opt=config.defaultCarSender();if(opt.isEmpty()){log.warn("No valid default car SMTP sender for {}",first.event);return;}
+      String key=first.stableKey!=null?first.stableKey:"car:"+b.id+":"+first.event+":"+UUID.randomUUID();
+      if(first.stableKey!=null&&outbox.existsByEventKey(key))return;
+      MailSenderIdentity sender=opt.get();String root=config.bookingWebsiteUrl(url);
+      // One message for a physical shared trip. Distinct outbound/return legs retain their details.
+      StringBuilder extra=new StringBuilder();Set<String> shown=new HashSet<>();shown.add(legKey(b));
+      Set<String> related=new LinkedHashSet<>();related.add(b.id);
+      for(Intent i:group){related.add(i.booking.id);if(shown.add(legKey(i.booking))){extra.append(summary(i.booking)).append(". ").append(i.message).append("\n\n");}}
+      String heading=first.heading;
+      if(CarMailPolicy.family(first.event).equals("ASSIGNED")&&group.stream().anyMatch(i->i.booking.parentRequestId!=null)&&group.stream().anyMatch(i->i.booking.parentRequestId==null&&Boolean.TRUE.equals(i.booking.roundTrip)))heading="Round trip car assignments confirmed";
+      var rendered=templates.render(b,first.template,heading,first.message,first.action,root,first.recipientName,extra.toString().trim());
+      String html=rendered.html();
+      MailOutboxMessage message=new MailOutboxMessage();message.setEventKey(key);message.setBookingId(b.id);message.setRelatedBookingIds(new ArrayList<>(related));message.setEventType("CAR_"+first.event);
+      message.setSenderId(sender.getId());message.setFromEmail(sender.getEmail());message.setFromName(sender.getDisplayName());message.setRecipientEmail(first.recipient);message.setSubject(rendered.subject());message.setHtmlBody(html);message.setNextAttemptAt(LocalDateTime.now(clock));outbox.save(message);
+    }catch(RuntimeException e){log.error("Car mail queue failed for booking {} event {}",b.id,first.event,e);}
+  }
+  private boolean previouslyNotified(CarBooking b,String recipient){
+    try{
+      List<String> ids=new ArrayList<>();ids.add(b.id);if(b.parentRequestId!=null)ids.add(b.parentRequestId);
+      // Include queued/in-flight confirmations so a cancellation can correct them if they deliver later.
+      return outbox.findCarAssignmentHistory("^\\s*"+Pattern.quote(recipient)+"\\s*$",ids).stream().anyMatch(m->Set.of("SENT","QUEUED","RETRY","SENDING").contains(Objects.toString(m.getStatus(),""))&&CarMailPolicy.assignmentHistory(m.getEventType(),m.getSubject(),m.getHtmlBody()));
+    }catch(RuntimeException e){log.error("Could not verify prior assignment mail for {}",b.id,e);return false;}
+  }
+  private static String passengerName(CarBooking b,String recipient){if(b.passengerDetails!=null)for(var p:b.passengerDetails)if(p!=null&&CarMailPolicy.sameEmail(p.email(),recipient))return p.fullName();return "Passenger";}
+  private void passenger(CarBooking b,String event,String recipient,String heading,String message,User actor){
+    if(CarMailPolicy.sameEmail(recipient,actorEmail(actor)))return;
+    CarBooking view=PassengerAccess.trackingView(b);view.tripId=b.tripId;view.closedReason=b.closedReason;
+    if(!PassengerAccess.recipients(b).contains(recipient)){view.assignedVehicleName=null;view.assignedVehiclePlate=null;view.assignedDriverName=null;view.assignedDriverPhone=null;}
+    queue(view,event,event.equals("PASSENGER_REMOVED")?"PASSENGER_REMOVED":"PASSENGER_UPDATE",recipient,heading,message,"/my-car-bookings",null,passengerName(b,recipient));
+  }
+  public void passengerAssigned(CarBooking b,String heading,User actor){
+    for(String recipient:PassengerAccess.recipients(b))passenger(b,"PASSENGER_ASSIGNED",recipient,heading,"Your car and driver are confirmed. Sign in to Shared Trips to track the trip (read-only).",actor);
+  }
+  public void passengerChange(CarBooking b,String heading,String message,User actor){passengerChange(b,heading,message,actor,null);}
+  public void passengerChange(CarBooking b,String heading,String message,User actor,Set<String> previous){
+    Set<String> current=PassengerAccess.recipients(b);Set<String> all=new LinkedHashSet<>(current);if(previous!=null)all.addAll(previous);
+    String event=b.status==CarBookingStatus.CANCELLED||b.status==CarBookingStatus.UNABLE_TO_ASSIGN?"PASSENGER_CANCELLED":"PASSENGER_SCHEDULE_UPDATED";
+    for(String recipient:all){if(!previouslyNotified(b,recipient)){
+        // An already assigned booking can acquire a newly added passenger via Edit Request.
+        if(current.contains(recipient)&&previous!=null&&!previous.contains(recipient)&&b.status==CarBookingStatus.ASSIGNED)passenger(b,"PASSENGER_ASSIGNED",recipient,"Car and driver confirmed","You have been added to a confirmed car trip.",actor);
+        continue;
+      }
+      if(!current.contains(recipient))passenger(b,"PASSENGER_REMOVED",recipient,"Removed from a car trip","You are no longer listed on this trip leg.",actor);
+      else passenger(b,event,recipient,heading,message,actor);
+    }
+  }
+  public void passengerRemoved(CarBooking b,CarDtos.PassengerDetail removed,String reason,User actor){
+    String recipient=PassengerAccess.email(removed.email());String owner=PassengerAccess.email(b.requesterEmail);
+    sendExcept(b,"PASSENGER_LIST_CHANGED",b.requesterEmail,"Passenger list updated","The fleet team removed "+removed.fullName()+" from your request. Updated seat count: "+b.passengers+". Reason: "+reason,"/my-car-bookings",actor);
+    if(!recipient.isEmpty()&&!recipient.equals(owner)&&!CarMailPolicy.sameEmail(recipient,actorEmail(actor))&&previouslyNotified(b,recipient)){
+      if(!PassengerAccess.recipients(b).contains(recipient)){
+        CarBooking view=PassengerAccess.trackingView(b);view.tripId=b.tripId;view.assignedVehicleName=null;view.assignedVehiclePlate=null;view.assignedDriverName=null;view.assignedDriverPhone=null;
+        queue(view,"PASSENGER_REMOVED","PASSENGER_REMOVED",recipient,"Removed from a car trip","The fleet team removed you from this trip leg. Reason: "+reason,"/my-car-bookings",null,removed.fullName());
+      }
+    }
+  }
+  public void alertAdmins(CarBooking b,String event,String heading,String message){alertAdminsExcept(b,event,heading,message,null);}
+  private Set<String> adminRecipients(String event){
     Set<String> emails=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
     if(config.carAdminNotificationEnabled(event))emails.addAll(config.bookingRecipients());
-    users.findByRoleInAndEnabledTrue(List.of(Role.ADMIN,Role.CAR_MANAGER)).forEach(u->{if(u.getEmail()!=null&&!u.getEmail().isBlank())emails.add(u.getEmail());});
-    for(String email:emails)send(b,event,email,heading,message,"/car-assignments");
+    users.findByRoleInAndEnabledTrue(List.of(Role.ADMIN,Role.CAR_MANAGER)).forEach(u->{if(u.getEmail()!=null&&!u.getEmail().isBlank())emails.add(u.getEmail().trim());});return emails;
+  }
+  public void alertAdminsExcept(CarBooking b,String event,String heading,String message,User actor){for(String email:adminRecipients(event))sendExcept(b,event,email,heading,message,"/car-assignments",actor);}
+  public void returnAssignmentRequired(CarBooking leg){
+    if(leg==null||leg.parentRequestId==null||leg.status!=CarBookingStatus.APPROVED)return;
+    // A new task is required even when dispatch recorded outbound completion. Stable key prevents recovery/scheduler spam.
+    for(String email:adminRecipients("READY_TO_ASSIGN")){
+      boolean replan=leg.scheduleAutoAssignmentFailure!=null&&leg.scheduleAutoAssignmentFailure.startsWith("Outbound arrived after planned return");
+      String key="car:"+leg.id+":RETURN_ASSIGNMENT_REQUIRED:"+(replan?"replan:":"")+PassengerAccess.email(email);
+      queue(leg,"RETURN_ASSIGNMENT_REQUIRED","READY_TO_ASSIGN",email,"Return car assignment required","The return leg needs a car and driver. Please arrange return transport.","/car-assignments",key,null);
+    }
   }
 }

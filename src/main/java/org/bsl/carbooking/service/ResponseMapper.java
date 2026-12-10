@@ -16,7 +16,7 @@ public class ResponseMapper {
 
     public static UserResponse user(User u){
         return u==null?null:new UserResponse(u.getId(),u.getUsername(),u.getEmail(),u.getFullName(),u.getDepartment(),u.getDomainAccount(),
-                u.getAccountSource()==null?AccountSource.SYSTEM:u.getAccountSource(),u.getRole(),u.isEnabled(),u.getReportingManagerId());
+                u.getAccountSource()==null?AccountSource.SYSTEM:u.getAccountSource(),u.getRole(),u.isEnabled(),u.getReportingManagerId(),u.isRequestApprover());
     }
     public static RoomResponse room(MeetingRoom r){
         return new RoomResponse(r.getId(),r.getCode(),r.getName(),r.getColor(),r.getLocation(),r.getCapacity(),r.getDescription(),r.getAmenities(),r.getStatus(),r.getEquipmentIds());

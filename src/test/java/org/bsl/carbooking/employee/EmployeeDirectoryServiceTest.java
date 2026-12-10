@@ -1,0 +1,101 @@
+package org.bsl.carbooking.employee;
+
+import org.junit.jupiter.api.Test;
+import org.bsl.carbooking.common.socket.AppSocketPublisher;
+import org.bsl.carbooking.exception.AppException;
+import org.bsl.carbooking.model.AccountSource;
+import org.bsl.carbooking.model.Role;
+import org.bsl.carbooking.model.User;
+import org.bsl.carbooking.repository.UserRepository;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.zip.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+
+class EmployeeDirectoryServiceTest {
+    final EmployeeRepository repo=mock(EmployeeRepository.class);
+    final UserRepository users=mock(UserRepository.class);
+    final AppSocketPublisher socket=mock(AppSocketPublisher.class);
+    final EmployeeDirectoryService service=new EmployeeDirectoryService(repo,users,mock(MongoTemplate.class),socket);
+    static String row(int n,String... values){StringBuilder s=new StringBuilder("<row r=\""+n+"\">");for(int i=0;i<values.length;i++)s.append("<c r=\"").append((char)('A'+i)).append(n).append("\" t=\"inlineStr\"><is><t>").append(values[i]).append("</t></is></c>");return s.append("</row>").toString();}
+    static InputStream workbook(String... rows)throws IOException{
+        ByteArrayOutputStream out=new ByteArrayOutputStream();try(ZipOutputStream z=new ZipOutputStream(out)){
+            Map<String,String> parts=Map.of("xl/workbook.xml","<workbook xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet r:id=\"rId1\"/></sheets></workbook>","xl/_rels/workbook.xml.rels","<Relationships><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>","xl/worksheets/sheet1.xml","<worksheet><sheetData>"+row(1,"STT","HName","HDesignation","HGroupCompanyName","HSubSection","HEmail","Nghỉ Việc")+String.join("",rows)+"</sheetData></worksheet>");for(var e:parts.entrySet()){z.putNextEntry(new ZipEntry(e.getKey()));z.write(e.getValue().getBytes(StandardCharsets.UTF_8));z.closeEntry();}}
+        return new ByteArrayInputStream(out.toByteArray());
+    }
+    @Test void importsOnlyNAndNormalizesEmail()throws Exception{
+        var result=service.importWorkbook(workbook(row(2,"1","Test A","Manager","BSL","IT"," TEST@YOUNGONEVN.COM ","n"),row(3,"2","Test B","Staff","BSL","IT","left@youngonevn.com","Y"),row(4,"3","Test C","Staff","BSL","IT","other@youngonevn.com",""),row(5,"4","Duplicate","Staff","BSL","IT","test@youngonevn.com","N")));
+        assertEquals(1,result.added());assertEquals(1,result.skippedResigned());assertEquals(2,result.invalid());verify(repo).save(new Employee("test@youngonevn.com","Test A","Manager","BSL","IT"));verify(repo,times(1)).save(any());verify(socket).publish("USER_CHANGED");
+    }
+    @Test void repeatImportUpdatesExisting(){when(repo.existsById("test@youngonevn.com")).thenReturn(true);try{var result=service.importWorkbook(workbook(row(2,"1","New Name","Manager","BSL","HR","test@youngonevn.com","N")));assertEquals(1,result.updated());assertEquals(0,result.added());}catch(IOException ex){fail(ex);}}
+    @Test void mappingDoesNotChangeRoleOrLoginIdentity(){User u=new User();u.setEmail("TEST@youngonevn.com");u.setFullName("Old");u.setDepartment("Old");u.setAccountSource(AccountSource.DOMAIN);u.setRole(Role.ADMIN);u.setAuthVersion(4);when(repo.findById("test@youngonevn.com")).thenReturn(Optional.of(new Employee("test@youngonevn.com","New","Manager","BSL","IT")));service.mapAccountProfile(u);assertEquals("New",u.getFullName());assertEquals("IT",u.getDepartment());assertEquals("TEST@youngonevn.com",u.getEmail());assertEquals(Role.ADMIN,u.getRole());assertEquals(4,u.getAuthVersion());verify(repo,never()).save(any());}
+    private User account(String email){User u=new User();u.setEmail(email);u.setRole(Role.USER);return u;}
+    @Test void rejectsSelfAndMissingManager(){
+        User u=account("test@youngonevn.com");Employee e=new Employee(u.getEmail(),"Test","Manager","BSL","IT").withOverride("ALLOW");
+        when(repo.findById(e.email())).thenReturn(Optional.of(e));when(users.findByEmailIgnoreCase(e.email())).thenReturn(Optional.of(u));
+        assertThrows(AppException.class,()->service.requireManager(e.email(),u));assertThrows(AppException.class,()->service.requireManager("absent@youngonevn.com",u));
+    }
+    @Test void rejectsMissingDisabledViewerAndUnassignedManager(){
+        User actor=account("requester@youngonevn.com");Employee employee=new Employee("manager@youngonevn.com","Manager","Manager","BSL","IT").withOverride("ALLOW");
+        when(repo.findById(employee.email())).thenReturn(Optional.of(employee));when(users.findByEmailIgnoreCase(employee.email())).thenReturn(Optional.empty());
+        assertThrows(AppException.class,()->service.requireManager(employee.email(),actor));
+        User manager=account(employee.email());when(users.findByEmailIgnoreCase(employee.email())).thenReturn(Optional.of(manager));
+        assertDoesNotThrow(()->service.requireManager(employee.email(),actor));
+        manager.setEnabled(false);assertThrows(AppException.class,()->service.requireManager(employee.email(),actor));
+        manager.setEnabled(true);manager.setRole(Role.VIEWER);assertThrows(AppException.class,()->service.requireManager(employee.email(),actor));
+        manager.setRole(Role.USER);when(repo.findById(employee.email())).thenReturn(Optional.of(employee.withOverride(null)));
+        assertThrows(AppException.class,()->service.requireManager(employee.email(),actor));
+    }
+    @Test void titleNeverGrantsPermission(){
+        for(String title:List.of("Asst.manager","Asst. Manager","Assistant Manager","Sr. Manager","Director","General Manager","Staff","Supervisor","")){
+            Employee e=new Employee("m@youngonevn.com","M",title,"BSL","IT");
+            assertFalse(e.approvalGranted(),title);assertTrue(e.withOverride("ALLOW").approvalGranted());assertFalse(e.withOverride("DENY").approvalGranted());assertFalse(e.withOverride("ALLOW").withResigned(true).approvalGranted());
+        }
+    }
+    @Test void systemAccountMatchesEmailAndNeedsExplicitAssignment(){
+        Employee e=new Employee("m@youngonevn.com","Directory Name","Manager","BSL","IT");User u=account("M@YOUNGONEVN.COM");u.setAccountSource(AccountSource.SYSTEM);
+        when(repo.findById(e.email())).thenReturn(Optional.of(e));service.mapAccountProfile(u);
+        assertEquals("Directory Name",u.getFullName());assertEquals("IT",u.getDepartment());assertFalse(u.isRequestApprover());assertFalse(service.canApprove(u));
+        when(repo.findById(e.email())).thenReturn(Optional.of(e.withOverride("ALLOW")));service.mapAccountProfile(u);assertTrue(u.isRequestApprover());assertTrue(service.canApprove(u));
+        when(repo.findById(e.email())).thenReturn(Optional.of(e.withOverride("DENY")));service.mapAccountProfile(u);assertFalse(u.isRequestApprover());assertFalse(service.canApprove(u));
+    }
+    @Test void importPreservesGrantButPromotionDoesNotGrant() throws Exception {
+        Employee old=new Employee("m@youngonevn.com","M","Staff","BSL","IT");when(repo.findById(old.email())).thenReturn(Optional.of(old));
+        service.importWorkbook(workbook(row(2,"1","M","Director","BSL","IT",old.email(),"N")));
+        verify(repo).save(new Employee(old.email(),"M","Director","BSL","IT"));
+        when(repo.findById(old.email())).thenReturn(Optional.of(old.withOverride("ALLOW")));
+        service.importWorkbook(workbook(row(2,"1","M","Staff","BSL","IT",old.email(),"N")));
+        verify(repo).save(old.withOverride("ALLOW"));
+    }
+    @Test void explicitRevocationSurvivesImport() throws Exception {
+        Employee old=new Employee("m@youngonevn.com","M","Manager","BSL","IT").withOverride("DENY");
+        when(repo.findById(old.email())).thenReturn(Optional.of(old));
+        service.importWorkbook(workbook(row(2,"1","M","Director","BSL","IT",old.email(),"N")));
+        verify(repo).save(new Employee(old.email(),"M","Director","BSL","IT").withOverride("DENY"));
+    }
+    @Test void resignedExistingEmployeeIsDisabledWithoutDeletingAccount() throws Exception {
+        Employee old=new Employee("m@youngonevn.com","M","Manager","BSL","IT").withOverride("ALLOW");when(repo.findById(old.email())).thenReturn(Optional.of(old));
+        service.importWorkbook(workbook(row(2,"1","M","Manager","BSL","IT",old.email(),"Y")));
+        verify(repo).save(old.withOverride("DENY").withResigned(true));verify(socket).publish("USER_CHANGED");verifyNoInteractions(users);
+    }
+    @Test void grantBatchRejectsMissingAccountBeforeWritingAnyPermission(){
+        Employee a=new Employee("a@youngonevn.com","A","Staff","BSL","IT"),b=new Employee("b@youngonevn.com","B","Manager","BSL","IT");
+        when(repo.findAllById(any())).thenReturn(List.of(a,b));when(users.findByEmailIgnoreCase(a.email())).thenReturn(Optional.of(account(a.email())));
+        when(users.findByEmailIgnoreCase(b.email())).thenReturn(Optional.empty());
+        AppException ex=assertThrows(AppException.class,()->service.changeApproval(new EmployeeDirectoryService.ApprovalChange(List.of(a.email(),b.email()),true)));
+        assertEquals("APPROVER_ACCOUNT_REQUIRED",ex.getCode());verify(repo,never()).saveAll(any());verifyNoInteractions(socket);
+    }
+    @Test void assignAndRevokeAreExplicitOverrides(){
+        Employee old=new Employee("s@youngonevn.com","S","Staff","BSL","IT");when(repo.findAllById(any())).thenReturn(List.of(old));
+        when(users.findByEmailIgnoreCase(old.email())).thenReturn(Optional.of(account(old.email())));
+        when(repo.saveAll(any())).thenAnswer(invocation->{List<Employee> result=new ArrayList<>();((Iterable<Employee>)invocation.getArgument(0)).forEach(result::add);return result;});
+        assertTrue(service.changeApproval(new EmployeeDirectoryService.ApprovalChange(List.of(old.email()),true)).get(0).approvalGranted());
+        when(users.findByEmailIgnoreCase(old.email())).thenReturn(Optional.empty());
+        assertFalse(service.changeApproval(new EmployeeDirectoryService.ApprovalChange(List.of(old.email()),false)).get(0).approvalGranted());
+        assertThrows(AppException.class,()->service.changeApproval(new EmployeeDirectoryService.ApprovalChange(List.of(old.email()),null)));
+    }
+}

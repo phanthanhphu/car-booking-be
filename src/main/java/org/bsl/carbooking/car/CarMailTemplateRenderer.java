@@ -25,6 +25,9 @@ public final class CarMailTemplateRenderer {
     public record Event(String id, String audience, String heading, String message, String action, String status) {}
     public record Rendered(String subject, String html) {}
     public static final List<Event> EVENTS = List.of(
+        new Event("PASSENGER_REMOVED","Passenger","Removed from a car trip","The fleet team removed you from this trip leg. You no longer have passenger access to this leg.","/my-car-bookings","ASSIGNED"),
+        new Event("PASSENGER_LIST_CHANGED","Requester","Passenger list updated","The fleet team removed a passenger from your request.","/my-car-bookings","ASSIGNED"),
+        new Event("PASSENGER_UPDATE","Passenger","Shared car trip updated","You are listed as a passenger. Track this trip in Shared Trips (read-only).","/my-car-bookings","ASSIGNED"),
         new Event("SUBMITTED","Requester","Car request submitted","Your request has been sent to manager@example.com for review.","/my-car-bookings","PENDING_APPROVAL"),
         new Event("MANAGER_REVIEW","Manager","Car request awaiting your approval","Sample Requester submitted a car request. Sign in to approve or reject.","/manager-approvals","PENDING_APPROVAL"),
         new Event("APPROVED","Requester","Car request approved","Admin Team will now assign a car and driver.","/my-car-bookings","APPROVED"),
@@ -42,25 +45,27 @@ public final class CarMailTemplateRenderer {
         new Event("PROPOSAL_ACCEPTED","Admin","New trip time accepted","Requester accepted the proposed trip time. Please assign a car and driver.","/car-assignments","APPROVED"),
         new Event("PROPOSAL_DECLINED","Admin","Proposed trip time declined","Requester declined the proposed time. Please find another car or send a final response.","/car-assignments","PENDING_ASSIGNMENT"),
         new Event("UNABLE_TO_ASSIGN","Requester","Unable to arrange a vehicle","No vehicle or driver available.","/my-car-bookings","UNABLE_TO_ASSIGN"),
-        new Event("COMPLETED","Requester","Your car trip is completed","Admin Team has closed the trip.","/my-car-bookings","COMPLETED"),
+        new Event("COMPLETED","Requester","Your car trip is completed","Your trip has been closed.","/my-car-bookings","COMPLETED"),
         new Event("CANCELLED","Requester","Car request cancelled","The request was cancelled.","/my-car-bookings","CANCELLED"),
         new Event("CANCELLED_MANAGER","Manager","Car request cancelled","The requester/Admin cancelled this request.","/manager-approvals","CANCELLED"),
         new Event("CANCELLED_ADMIN","Admin","Car request cancelled","The trip is no longer active.","/car-assignments","CANCELLED")
     );
-    public static final List<String> DETAIL_KEYS = List.of("requester","requesterEmail","manager","route","pickupLocation","destination","pickup","return","purpose","passengers","vehicle","driver","driverPhone","status","reason","deadline","proposedPickup","proposedReturn","journeyType");
-    public static final List<String> TOKENS = List.of("bookingId","requesterName","requesterEmail","managerEmail","department","pickupLocation","destination","route","pickupAt","returnAt","purpose","passengers","vehicleName","vehiclePlate","vehicle","driverName","driverPhone","status","reason","managerNote","assignmentNote","pendingReason","responseDeadline","proposedPickupAt","proposedReturnAt","heading","message","bookingUrl","websiteUrl","journeyType");
+    public static final List<String> DETAIL_KEYS = List.of("requester","requesterEmail","manager","route","pickupLocation","destination","pickup","return","purpose","passengers","vehicle","driver","driverPhone","status","reason","deadline","proposedPickup","proposedReturn","journeyType","journeyLeg");
+    public static final List<String> TOKENS = List.of("bookingId","requesterName","requesterEmail","managerEmail","department","pickupLocation","destination","route","pickupAt","returnAt","purpose","passengers","vehicleName","vehiclePlate","vehicle","driverName","driverPhone","status","reason","managerNote","assignmentNote","pendingReason","responseDeadline","proposedPickupAt","proposedReturnAt","heading","message","bookingUrl","websiteUrl","journeyType","journeyLeg","recipientName");
     private static final Pattern TOKEN=Pattern.compile("\\{([^{}]+)}");
     private static final DateTimeFormatter DATE=DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
     public static Map<String,String> defaults(String event) {
         Map<String,String> f=new LinkedHashMap<>();
         f.put("subject","[Car Booking] {heading}"); f.put("brandTitle","Car Booking System");f.put("brandSubtitle", "AUTOMATED NOTIFICATION");
         f.put("heading","{heading}");f.put("greeting", event.equals("DRIVER_REASSIGNED")?"Dear Driver,":Set.of("DRIVER_ASSIGNED","DRIVER_CANCELLED").contains(event)?"Dear {driverName},":event.equals("MANAGER_REVIEW")||event.equals("CANCELLED_MANAGER")?"Dear Manager,":Set.of("REQUEST_CREATED_ADMIN","REJECTED_ADMIN","READY_TO_ASSIGN","PROPOSAL_ACCEPTED","PROPOSAL_DECLINED","CANCELLED_ADMIN").contains(event)?"Dear Admin Team,":"Dear {requesterName},");f.put("intro","{message}");f.put("detailsTitle","Trip details");
-        String[][] rows={{"Requester","{requesterName}"},{"Requester email","{requesterEmail}"},{"Manager email","{managerEmail}"},{"Route","{route}"},{"",""},{"",""},{"Pickup","{pickupAt}"},{"Estimated arrival / return","{returnAt}"},{"Purpose","{purpose}"},{"Passengers","{passengers}"},{"Vehicle","{vehicle}"},{"Driver","{driverName}"},{"Driver phone","{driverPhone}"},{"",""},{"Reason","{reason}"},{"Reply by","{responseDeadline}"},{"Proposed pickup","{proposedPickupAt}"},{"Proposed return","{proposedReturnAt}"},{"Trip type","{journeyType}"}};
+        String[][] rows={{"Requester","{requesterName}"},{"Requester email","{requesterEmail}"},{"Manager email","{managerEmail}"},{"Route","{route}"},{"",""},{"",""},{"Pickup","{pickupAt}"},{"Estimated arrival / return","{returnAt}"},{"Purpose","{purpose}"},{"Passengers","{passengers}"},{"Vehicle","{vehicle}"},{"Driver","{driverName}"},{"Driver phone","{driverPhone}"},{"",""},{"Reason","{reason}"},{"Reply by","{responseDeadline}"},{"Proposed pickup","{proposedPickupAt}"},{"Proposed return","{proposedReturnAt}"},{"Trip type","{journeyType}"},{"Trip leg","{journeyLeg}"}};
         for(int i=0;i<rows.length;i++){f.put(DETAIL_KEYS.get(i)+"Label",rows[i][0]);f.put(DETAIL_KEYS.get(i)+"Value",rows[i][1]);}
-        if(Set.of("DRIVER_ASSIGNED","DRIVER_CANCELLED","DRIVER_REASSIGNED").contains(event)){for(String k:List.of("requester","requesterEmail","manager","route","pickup","return","purpose","passengers","journeyType")){f.put(k+"Label","");f.put(k+"Value","");}}
+        if(Set.of("DRIVER_ASSIGNED","DRIVER_CANCELLED","DRIVER_REASSIGNED").contains(event)){for(String k:List.of("requester","requesterEmail","manager","route","pickup","return","purpose","passengers","journeyType","journeyLeg")){f.put(k+"Label","");f.put(k+"Value","");}}
         if(event.equals("DRIVER_REASSIGNED")){for(String k:List.of("driver","driverPhone","vehicle")){f.put(k+"Label","");f.put(k+"Value","");}}
         // A driver may have no application account; their email includes the trip details instead.
-        f.put("outro", event.equals("SUBMITTED")?"You will receive a separate email when your request is reviewed.":event.equals("DRIVER_ASSIGNED")?"Please follow the assigned trip details.":"");f.put("passengerListTitle",driverEvent(event)?"":"Passenger list");f.put("buttonText",driverEvent(event)?"":approvalReview(event)?"Review Car Request":"View Request Details");f.put("buttonUrl","{bookingUrl}");
+        f.put("outro", event.equals("SUBMITTED")?"You can follow your approval status online. We will email you when transport is confirmed or your action is required.":event.equals("DRIVER_ASSIGNED")?"Please follow the assigned trip details.":"");f.put("passengerListTitle",driverEvent(event)?"":"Passenger list");f.put("buttonText",driverEvent(event)?"":approvalReview(event)?"Review Car Request":"View Request Details");f.put("buttonUrl","{bookingUrl}");
+        if(event.equals("PASSENGER_UPDATE")){f.put("greeting","Dear {recipientName},");f.put("passengerListTitle","");f.put("buttonText","Track shared trip");}
+        if(event.equals("PASSENGER_REMOVED")){f.put("greeting","Dear {recipientName},");f.put("passengerListTitle","");f.put("buttonText","");for(String k:List.of("requesterEmail","manager","purpose","passengers","vehicle","driver","driverPhone","reason","deadline","proposedPickup","proposedReturn")){f.put(k+"Label","");f.put(k+"Value","");}}
         f.put("footer","This is an automated message from Car Booking System.\nPlease do not reply to this email.");
         return f;
     }
@@ -89,7 +94,9 @@ public final class CarMailTemplateRenderer {
         Map<String,String> t=new HashMap<>();
         Object[][] pairs={{"bookingId",b.id},{"requesterName",b.requesterName},{"requesterEmail",b.requesterEmail},{"managerEmail",b.managerEmail},{"department",b.department},{"pickupLocation",b.pickupLocation},{"destination",b.destination},{"route",val(b.pickupLocation)+" → "+val(b.destination)},{"pickupAt",b.pickupAt},{"returnAt",b.roundTrip!=null && b.assignedAt==null?b.requestedReturnAt:b.returnAt},{"purpose",b.purpose},{"passengers",b.passengers},{"vehicleName",b.assignedVehicleName},{"vehiclePlate",b.assignedVehiclePlate},{"vehicle",(val(b.assignedVehicleName)+" "+val(b.assignedVehiclePlate)).trim()},{"driverName",b.assignedDriverName},{"driverPhone",b.assignedDriverPhone},{"status",b.status},{"reason",b.closedReason!=null?b.closedReason:b.status==CarBookingStatus.REJECTED?b.managerNote:b.status==CarBookingStatus.PENDING_ASSIGNMENT?b.pendingReason:null},{"managerNote",b.managerNote},{"assignmentNote",b.assignmentNote},{"pendingReason",b.pendingReason},{"responseDeadline",b.status==CarBookingStatus.PENDING_ASSIGNMENT?b.responseDeadline:null},{"proposedPickupAt",b.status==CarBookingStatus.PENDING_ASSIGNMENT?b.proposedPickupAt:null},{"proposedReturnAt",b.status==CarBookingStatus.PENDING_ASSIGNMENT?b.proposedReturnAt:null},{"heading",heading},{"message",message},{"bookingUrl",link},{"websiteUrl",root}};
         for(Object[] p:pairs)t.put((String)p[0],val(p[1]));
-        t.put("journeyType",Boolean.TRUE.equals(b.roundTrip)?"Round trip":"One way");
+        t.put("journeyType",Boolean.TRUE.equals(b.roundTrip)||b.parentRequestId!=null?"Round Trip":b.roundTrip==null?"Legacy trip":"One Way");
+        t.put("journeyLeg",b.parentRequestId!=null?"Return leg":Boolean.TRUE.equals(b.roundTrip)?"Outbound leg":"");
+        t.put("recipientName","Passenger");
         int count=0;
         if(b.passengerDetails!=null)for(var p:b.passengerDetails)if(p!=null){
             t.put("passengerName."+count,val(p.fullName()));t.put("passengerDepartment."+count,val(p.department()));count++;
@@ -120,7 +127,7 @@ public final class CarMailTemplateRenderer {
             .append(block("div","color:#173653;font-size:17px;font-weight:700;line-height:1.35;",f.get("routeValue"))).append("</td></tr>");
         boolean pickup=!f.get("pickupValue").isBlank(),ret=!f.get("returnValue").isBlank();
         if(pickup||ret){rows.append("<tr>");if(pickup)rows.append(cell(f,"pickup",ret?"width='50%'":"colspan='2'"));if(ret)rows.append(cell(f,"return",pickup?"width='50%'":"colspan='2'"));rows.append("</tr>");}
-        for(String k:List.of("pickupLocation","destination","purpose","passengers","requester","requesterEmail","manager","vehicle","driver","driverPhone","reason","deadline","proposedPickup","proposedReturn","status")){
+        for(String k:List.of("pickupLocation","destination","purpose","passengers","requester","requesterEmail","manager","vehicle","driver","driverPhone","reason","deadline","proposedPickup","proposedReturn","status","journeyType","journeyLeg")){
             if(!f.get(k+"Value").isBlank())rows.append("<tr>").append(cell(f,k,"colspan='2'")).append("</tr>");
         }
         return rows.length()==0?"":"<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='width:100%;border-collapse:collapse;border:1px solid #E1E9F0;'>"+rows+"</table>";
@@ -186,7 +193,7 @@ public final class CarMailTemplateRenderer {
         body.append("<tr><td style='border-top:1px solid #DCE5ED;'><table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='table-layout:fixed;'>")
             .append(reviewRow(reviewField(display,"pickup","calendar"),reviewField(f,"journeyType","trip")))
             .append(reviewRow(reviewField(f,"passengers","passengers"),reviewField(f,"purpose","purpose")))
-            .append(reviewRow(reviewField(f,"return","calendar"),""));
+            .append(reviewRow(reviewField(f,"return","calendar"),reviewField(f,"journeyLeg","trip")));
         body.append(reviewRow(reviewField(f,"vehicle","vehicle"),reviewField(f,"driver","requester")))
             .append(reviewRow(reviewField(f,"driverPhone","phone"),""))
             .append(reviewRow(reviewField(f,"reason","info"),reviewField(f,"status","info")))
@@ -206,7 +213,10 @@ public final class CarMailTemplateRenderer {
             .append("<tr bgcolor='#F9FBFC' style='color:#5F7185;font-size:11px;'><th align='left' style='padding:8px 12px;font-weight:normal;'>No.</th><th align='left' style='padding:8px 12px;font-weight:normal;'>Full name</th><th align='left' style='padding:8px 12px;font-weight:normal;'>Department</th></tr>");
             for(int n=0;n<count;n++){String name=t.getOrDefault("passengerName."+n,""),department=t.getOrDefault("passengerDepartment."+n,"");body.append("<tr><td width='44' style='padding:10px 12px;border-top:1px solid #E1E8EF;'>").append(n+1).append("</td><td style='padding:10px 12px;border-top:1px solid #E1E8EF;'>").append(plain(name)).append("</td><td width='112' style='padding:10px 12px;border-top:1px solid #E1E8EF;'>").append(department.isBlank()?"—":plain(department)).append("</td></tr>");}
             body.append("</table>");
-        }return body.toString();
+        }
+        String additional=t.getOrDefault("additionalTripDetails","");
+        if(!additional.isBlank())body.append(REVIEW_GAP).append(REVIEW_TABLE).append(reviewTitle("Additional trip details")).append("<tr><td style='padding:12px 16px;font-size:13px;line-height:21px;'>").append(plain(DisplayDateTime.inText(additional))).append("</td></tr></table>");
+        return body.toString();
     }
     private static String reviewAction(String event,String url,String button){
         if(button.isBlank())return "";

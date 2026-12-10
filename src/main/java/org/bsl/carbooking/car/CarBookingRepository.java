@@ -7,6 +7,8 @@ import org.springframework.data.mongodb.repository.MongoRepository;
 public interface CarBookingRepository extends MongoRepository<CarBooking,String> {
     List<CarBooking> findByRecurringScheduleIdOrderByPickupAtDesc(String recurringScheduleId);
     List<CarBooking> findByRequesterIdOrderByCreatedAtDesc(String requesterId);
+    @Query(value="{ 'passengerDetails.email': ?0 }",sort="{'createdAt':-1}")
+    List<CarBooking> findSharedByPassengerEmail(String normalizedEmail);
     List<CarBooking> findByManagerEmailIgnoreCaseOrderByCreatedAtDesc(String email);
     @Query(value="{ '$or': [ {'managerId':?0}, {'managerId':{'$in':[null,'']}, 'managerEmail':{'$regex':?1,'$options':'i'}} ] }",sort="{'createdAt':-1}")
     List<CarBooking> findForManager(String id,String exactEmailRegex);

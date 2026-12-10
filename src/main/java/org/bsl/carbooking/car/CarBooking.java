@@ -9,6 +9,7 @@ import org.springframework.data.mongodb.core.index.CompoundIndexes;
 import org.springframework.data.mongodb.core.mapping.Document;
 @Document("car_bookings")
 @CompoundIndexes({
+  @CompoundIndex(name="passenger_email_created",def="{'passengerDetails.email':1,'createdAt':-1}"),
   @CompoundIndex(name="requester_created",def="{'requesterId':1,'createdAt':-1}"),
   @CompoundIndex(name="recurring_schedule_pickup",def="{'recurringScheduleId':1,'pickupAt':-1}"),
   @CompoundIndex(name="auto_start_due",def="{'status':1,'pickupAt':1,'_id':1}"),

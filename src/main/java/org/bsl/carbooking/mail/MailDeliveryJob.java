@@ -47,6 +47,8 @@ public class MailDeliveryJob {
     private final MailConfigService config;
     private final SmtpCredentialCipher cipher;
     private final Clock clock;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.bsl.carbooking.common.socket.AppSocketPublisher appEvents;
     // Reuse the Domain/LDAPS composite CA trust (JVM + Windows ROOT + configured CA).
     // Set MAIL_TLS_USE_DOMAIN_TRUST=false to use the regular JVM truststore instead.
     @Value("${app.mail.tls.use-domain-trust:true}")
@@ -241,6 +243,7 @@ public class MailDeliveryJob {
         Query q=new Query(Criteria.where("_id").is(m.getId()).and("status").is("SENDING").and("attempts").is(m.getAttempts()));
         Update u=new Update().set("status",status).set("lastError",error).set("lockedUntil",null).set("nextAttemptAt",next);
         if("SENT".equals(status))u.set("sentAt",LocalDateTime.now(clock));
-        mongo.updateFirst(q,u,MailOutboxMessage.class);
+        var result = mongo.updateFirst(q,u,MailOutboxMessage.class);
+        if (appEvents != null && result != null && result.getModifiedCount() > 0) appEvents.publish("MAIL_OUTBOX_CHANGED");
     }
 }

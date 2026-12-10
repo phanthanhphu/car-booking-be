@@ -8,7 +8,9 @@ public class CarDtos {
       LocalDateTime pickupAt, LocalDateTime returnAt, CarBookingStatus status, String displayStatus,
       String assignedVehiclePlate, String assignedVehicleName, String assignedDriverName,
       LocalDateTime startedAt, LocalDateTime completedAt, Boolean startedAutomatically) {}
-  public record PassengerDetail(String fullName, String department) {}
+  public record PassengerDetail(String fullName, String department, String employeeId, String email) {
+    public PassengerDetail(String fullName,String department){this(fullName,department,null,null);}
+  }
   public record CreateRequest(
       @NotNull LocalDateTime pickupAt, LocalDateTime returnAt,
       @NotBlank String pickupLocation, @NotBlank String destination,
@@ -28,6 +30,7 @@ public class CarDtos {
   public record RescheduleRequest(@NotNull LocalDateTime pickupAt, @NotNull LocalDateTime returnAt, @NotBlank @Size(max=500) String reason, Long version) {}
   public record LocationRequest(@NotBlank @Size(max=120) String name,@NotBlank @Size(max=300) String address,boolean pickupAllowed,boolean destinationAllowed,boolean active) {}
   public record ReturnToAssignmentRequest(java.util.Map<String,Long> versions, boolean wholeTrip) {}
+  public record RemovePassengerRequest(@NotNull @Min(0) @Max(99) Integer passengerIndex, @NotBlank @Size(max=500) String reason, @NotNull Long version) {}
   public record ReviewRequest(String reason) {}
   public record DeleteBookingRequest(@NotBlank @Size(max=500) String reason, Long version) {}
   public record ApprovalDecisionRequest(String reason, Long version) {}

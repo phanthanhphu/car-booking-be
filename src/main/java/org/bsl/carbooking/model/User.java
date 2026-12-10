@@ -13,6 +13,8 @@ public class User {
     @Indexed(unique=true) private String email;
     private String fullName;
     private String department;
+    @org.springframework.data.annotation.Transient private boolean requestApprover;
+    public boolean isRequestApprover(){return requestApprover;} public void setRequestApprover(boolean value){requestApprover=value;}
     private String reportingManagerId;
     public String getReportingManagerId(){return reportingManagerId;} public void setReportingManagerId(String value){reportingManagerId=value;}
     private String passwordHash;
