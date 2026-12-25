@@ -19,4 +19,6 @@ public class CarResourceController {
   @PostMapping("/drivers") public Driver createDriver(@Valid @RequestBody DriverRequest r){return service.saveDriver(null,r,auth.current());}
   @PutMapping("/drivers/{id}") public Driver updateDriver(@PathVariable String id,@Valid @RequestBody DriverRequest r){return service.saveDriver(id,r,auth.current());}
   @DeleteMapping("/drivers/{id}") public void deleteDriver(@PathVariable String id){service.deleteDriver(id,auth.current());}
+  @PostMapping("/drivers/{id}/leaves") public Driver addDriverLeave(@PathVariable String id,@Valid @RequestBody CarBookingService.DriverLeaveRequest r){return service.addDriverLeave(id,r,auth.current());}
+  @DeleteMapping("/drivers/{id}/leaves/{leaveId}") public Driver removeDriverLeave(@PathVariable String id,@PathVariable String leaveId){return service.removeDriverLeave(id,leaveId,auth.current());}
 }

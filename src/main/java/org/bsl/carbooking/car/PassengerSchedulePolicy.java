@@ -26,6 +26,7 @@ final class PassengerSchedulePolicy {
     if(present(a.employeeId(),b.employeeId())||present(a.email(),b.email()))return false;
     return equal(a.name(),b.name())&&(!present(a.department(),b.department())||equal(a.department(),b.department()));
   }
+  static boolean windowsOverlap(java.time.LocalDateTime a,java.time.LocalDateTime b,java.time.LocalDateTime c,java.time.LocalDateTime d){return a!=null&&b!=null&&c!=null&&d!=null&&a.isBefore(b)&&c.isBefore(d)&&a.isBefore(d)&&c.isBefore(b);}
   static boolean overlaps(List<Identity> a,List<Identity> b){return a.stream().anyMatch(x->b.stream().anyMatch(y->same(x,y)));}
   static boolean hasDuplicates(List<Identity> rows){
     for(int i=0;i<rows.size();i++)for(int j=0;j<i;j++)if(same(rows.get(i),rows.get(j)))return true;

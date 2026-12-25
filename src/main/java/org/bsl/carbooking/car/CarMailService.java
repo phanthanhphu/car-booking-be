@@ -61,21 +61,27 @@ public class CarMailService {
       if(!allowed(b,event,recipient))return;
       if(stableKey!=null&&outbox.existsByEventKey(stableKey))return;
       // Freeze the mail view now: later saves in this operation must not change a prior intent.
-      CarBooking snapshot=copy(b);
+      CarBooking snapshot=copy(b,event);
       Intent item=new Intent(this,snapshot,event,template,recipient,heading,message,action,stableKey,recipientName);
       List<Intent> pending=CURRENT.get();if(pending==null)flush(List.of(item));else pending.add(item);
     }catch(RuntimeException e){log.error("Car mail preparation failed for booking {} event {}",b.id,event,e);}
   }
-  private static CarBooking copy(CarBooking b){
+  private static CarBooking copy(CarBooking b,String event){
     CarBooking v=PassengerAccess.trackingView(b);
     v.requesterEmail=b.requesterEmail;v.managerEmail=b.managerEmail;v.department=b.department;v.purpose=b.purpose;v.tripId=b.tripId;v.recurringScheduleId=b.recurringScheduleId;
-    v.assignmentNote=b.assignmentNote;v.managerNote=b.managerNote;v.pendingReason=b.pendingReason;v.closedReason=b.closedReason;
+    boolean reviewer="DISPATCH_REVIEW".equals(event);
+    if(reviewer||!DispatchVisibility.pending(b)){
+      v.vehicleId=b.vehicleId;v.assignedVehicleName=b.assignedVehicleName;v.assignedVehiclePlate=b.assignedVehiclePlate;v.assignedDriverName=b.assignedDriverName;v.assignedDriverPhone=b.assignedDriverPhone;
+      v.assignmentNote=b.assignmentNote;
+    }
+    if(reviewer){v.status=b.status;v.dispatchDraft=b.dispatchDraft;v.dispatchApprovalPending=b.dispatchApprovalPending;}
+    v.managerNote=b.managerNote;v.pendingReason=b.pendingReason;v.closedReason=b.closedReason;
     v.passengerDetails=b.passengerDetails==null?null:b.passengerDetails.stream().filter(Objects::nonNull).toList();return v;
   }
   public void send(CarBooking b,String event,String recipient,String heading,String message,String action){queue(b,event,event,recipient,heading,message,action,null,null);}
   public void sendExcept(CarBooking b,String event,String recipient,String heading,String message,String action,User actor){if(!CarMailPolicy.sameEmail(recipient,actorEmail(actor)))send(b,event,recipient,heading,message,action);}
   private static String legKey(CarBooking b){return (b.parentRequestId==null?"out:":"return:")+(b.tripId==null?b.id:b.tripId);}
-  private static String summary(CarBooking b){return (b.parentRequestId!=null?"Return leg":Boolean.TRUE.equals(b.roundTrip)?"Outbound leg":"One way")+"\nPickup location: "+Objects.toString(b.pickupLocation,"")+"\nDestination: "+Objects.toString(b.destination,"")+"\nPickup: "+CarMailTemplateRenderer.val(b.pickupAt)+"; Estimated arrival: "+CarMailTemplateRenderer.val(b.returnAt)+"; Car: "+Objects.toString(b.assignedVehiclePlate,"")+"; Driver: "+Objects.toString(b.assignedDriverName,"")+"; Phone: "+Objects.toString(b.assignedDriverPhone,"");}
+  private static String summary(CarBooking b){return (b.parentRequestId!=null?"Return leg":Boolean.TRUE.equals(b.roundTrip)?"Outbound leg":"One way")+"\nPickup location: "+Objects.toString(b.pickupLocation,"")+"\nDestination: "+Objects.toString(b.destination,"")+"\nPickup: "+CarMailTemplateRenderer.val(PlannedStopPolicy.time(b.plannedStops,new TripRoutePolicy.Stop(b.pickupLocationId,b.pickupLocation).key(),false,b.pickupAt))+"; Estimated arrival: "+CarMailTemplateRenderer.val(PlannedStopPolicy.time(b.plannedStops,new TripRoutePolicy.Stop(b.destinationId,b.destination).key(),true,b.returnAt))+"; Car: "+Objects.toString(b.assignedVehiclePlate,"")+"; Driver: "+Objects.toString(b.assignedDriverName,"")+"; Phone: "+Objects.toString(b.assignedDriverPhone,"");}
   private void deliver(List<Intent> group){
     Intent first=group.get(0);CarBooking b=first.booking;
     try{
@@ -119,7 +125,7 @@ public class CarMailService {
     String event=b.status==CarBookingStatus.CANCELLED||b.status==CarBookingStatus.UNABLE_TO_ASSIGN?"PASSENGER_CANCELLED":"PASSENGER_SCHEDULE_UPDATED";
     for(String recipient:all){if(!previouslyNotified(b,recipient)){
         // An already assigned booking can acquire a newly added passenger via Edit Request.
-        if(current.contains(recipient)&&previous!=null&&!previous.contains(recipient)&&b.status==CarBookingStatus.ASSIGNED)passenger(b,"PASSENGER_ASSIGNED",recipient,"Car and driver confirmed","You have been added to a confirmed car trip.",actor);
+        if(current.contains(recipient)&&previous!=null&&!previous.contains(recipient)&&b.status==CarBookingStatus.ASSIGNED&&!DispatchVisibility.pending(b))passenger(b,"PASSENGER_ASSIGNED",recipient,"Car and driver confirmed","You have been added to a confirmed car trip.",actor);
         continue;
       }
       if(!current.contains(recipient))passenger(b,"PASSENGER_REMOVED",recipient,"Removed from a car trip","You are no longer listed on this trip leg.",actor);
@@ -136,11 +142,16 @@ public class CarMailService {
       }
     }
   }
+  public void alertDispatchReviewers(CarBooking b,User actor,List<User> reviewers,String submission,String summary){
+    Set<String> recipients=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+    for(User reviewer:reviewers){String email=PassengerAccess.email(reviewer.getEmail());if(!email.isBlank()&&!CarMailPolicy.sameEmail(email,actorEmail(actor))&&recipients.add(email))
+      queue(b,"DISPATCH_REVIEW","DISPATCH_REVIEW",email,"Dispatch plan awaiting approval",summary+(b.tripRoute==null?"":" Route: "+b.tripRoute.stream().map(TripRoutePolicy.Stop::name).collect(java.util.stream.Collectors.joining(" → "))),"/manager-approvals?view=dispatch&submission="+submission,"car:dispatch:"+submission+":"+email,reviewer.getFullName());}
+  }
   public void alertAdmins(CarBooking b,String event,String heading,String message){alertAdminsExcept(b,event,heading,message,null);}
   private Set<String> adminRecipients(String event){
     Set<String> emails=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
     if(config.carAdminNotificationEnabled(event))emails.addAll(config.bookingRecipients());
-    users.findByRoleInAndEnabledTrue(List.of(Role.ADMIN,Role.CAR_MANAGER)).forEach(u->{if(u.getEmail()!=null&&!u.getEmail().isBlank())emails.add(u.getEmail().trim());});return emails;
+    users.findByRoleInAndEnabledTrue(List.of(Role.ADMIN,Role.CAR_MANAGER,Role.CAR_DISPATCHER)).forEach(u->{if(u.getEmail()!=null&&!u.getEmail().isBlank())emails.add(u.getEmail().trim());});return emails;
   }
   public void alertAdminsExcept(CarBooking b,String event,String heading,String message,User actor){for(String email:adminRecipients(event))sendExcept(b,event,email,heading,message,"/car-assignments",actor);}
   public void returnAssignmentRequired(CarBooking leg){

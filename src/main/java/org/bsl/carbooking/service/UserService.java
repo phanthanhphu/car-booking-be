@@ -109,6 +109,7 @@ public class UserService {
         created.setRole(Role.USER);
         created.setEnabled(true);
         created = repo.save(created);
+        if(employeeDirectory!=null)employeeDirectory.registerNewAccount(created);
 
         notifications.notifyAdminsExcept(created.getId(), NotificationType.USER_CREATED, "Domain account added",
                 created.getFullName()+" signed in with Domain for the first time and was added automatically.",
@@ -144,7 +145,10 @@ public class UserService {
         u.setRole(req.role());
         u.setEnabled(req.enabled()==null || req.enabled());
         User persisted=repo.save(u);
-        if(employeeDirectory!=null)employeeDirectory.mapAccountProfile(persisted);
+        if(employeeDirectory!=null){
+            employeeDirectory.registerNewAccount(persisted);
+            employeeDirectory.mapAccountProfile(persisted);
+        }
         UserResponse saved=ResponseMapper.user(persisted);
         notifications.notifyUser(saved.id(),NotificationType.USER_CREATED,"Account created",
                 "Your Car Booking account was created by "+actor.getFullName()+".","USER",saved.id(),"/dashboard");

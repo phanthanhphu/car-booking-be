@@ -22,4 +22,11 @@ class PassengerSchedulePolicyTest {
     assertTrue(PassengerSchedulePolicy.overlaps(p("A"),p("B",new PassengerDetail("Other","IT",null,"a@example.com"))));
     assertTrue(PassengerSchedulePolicy.hasDuplicates(p("A",new PassengerDetail("B","IT","B1",null),new PassengerDetail("Other","IT","B1",null))));
   }
+  @Test void passengerLegWindowsOnlyConflictWhenTheyActuallyOverlap(){
+    var start=java.time.LocalDateTime.of(2026,12,16,10,30);
+    var transfer=start.plusHours(4);var end=transfer.plusMinutes(90);
+    assertFalse(PassengerSchedulePolicy.windowsOverlap(start,transfer,transfer,end));
+    assertTrue(PassengerSchedulePolicy.windowsOverlap(start,transfer,transfer.minusMinutes(1),end));
+    assertFalse(PassengerSchedulePolicy.windowsOverlap(transfer,end,start,transfer));
+  }
 }

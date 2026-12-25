@@ -298,7 +298,17 @@ class CarBookingServiceTest {
       .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(closed),page,11));
     var result=service.adminHistory(1,10,"COMPLETED","",admin);
     assertEquals(11,result.totalElements());assertEquals(List.of(closed),result.rows());
-    verify(bookings).findByStatusIn(eq(List.of(CarBookingStatus.COMPLETED)),argThat(p->p.getPageNumber()==1&&p.getPageSize()==10));
+    verify(bookings).findByStatusIn(eq(List.of(CarBookingStatus.COMPLETED)),argThat(p->p.getPageNumber()==1&&p.getPageSize()==10&&
+          p.getSort().equals(org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC,"lastActionAt","createdAt","id"))));
+  }
+  @Test void dispatchCreatedOrderIsAppliedBeforePaging(){
+    User admin=user("a","a@youngonevn.com",Role.ADMIN);
+    when(bookings.findByStatusIn(eq(List.of(CarBookingStatus.PENDING_APPROVAL)),any(org.springframework.data.domain.Pageable.class)))
+        .thenReturn(org.springframework.data.domain.Page.empty());
+    service.adminRequests(0,10,"PENDING_APPROVAL","",admin,"created");
+    verify(bookings).findByStatusIn(eq(List.of(CarBookingStatus.PENDING_APPROVAL)),argThat(p->
+        p.getSort().equals(org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC,"createdAt","id"))));
+    assertThrows(AppException.class,()->service.adminRequests(0,10,"ALL","",admin,"unknown"));
   }
   @Test void historySearchEscapesRegexAndDispatchExcludesClosed(){
     var admin=user("a","a@youngonevn.com",Role.ADMIN);
@@ -595,10 +605,10 @@ class CarBookingServiceTest {
     var now=LocalDateTime.now(clock);var a=dueAssigned("a",now.plusSeconds(1),now.plusHours(1));var b=sharedBooking("b",1,CarBookingStatus.APPROVED);setupTrip(a,b,resource(6));
     assertFalse(service.autoStartDue(a.id));assertFalse(service.autoStartDue(b.id));verify(bookings,never()).save(any());
   }
-  @Test void catchUpAfterReturnDoesNotCompleteTrip(){
+  @Test void catchUpAfterReturnRequiresManualReview(){
     var now=LocalDateTime.now(clock);var a=dueAssigned("a",now.minusHours(2),now.minusHours(1));var b=sharedBooking("b",1,CarBookingStatus.CANCELLED);setupTrip(a,b,resource(6));
-    assertTrue(service.autoStartDue(a.id));assertEquals(CarBookingStatus.IN_PROGRESS,a.status);assertNull(a.completedAt);
-    assertFalse(service.autoStartDue(a.id));verify(bookings,times(1)).save(any());
+    assertFalse(service.autoStartDue(a.id));assertEquals(CarBookingStatus.ASSIGNED,a.status);assertNull(a.completedAt);
+    verify(bookings,never()).save(any());
   }
   @Test void autoStartWaitsForOccupiedVehicleOrDriver(){
     var now=LocalDateTime.now(clock);var a=dueAssigned("a",now.minusMinutes(1),now.plusHours(1));var b=dueAssigned("b",now.minusHours(2),now.minusHours(1));b.status=CarBookingStatus.IN_PROGRESS;setupTrip(a,b,resource(6));
@@ -610,7 +620,7 @@ class CarBookingServiceTest {
     assertFalse(service.autoStartDue(a.id));verify(bookings,never()).save(any());
   }
   @Test void onlyEnabledFleetOperatorsMayFinishEvenAutomaticallyStartedTrip(){
-    var now=LocalDateTime.now(clock);var a=dueAssigned("a",now.minusHours(1),now.minusMinutes(5));var b=sharedBooking("b",1,CarBookingStatus.CANCELLED);setupTrip(a,b,resource(6));assertTrue(service.autoStartDue(a.id));
+    var now=LocalDateTime.now(clock);var a=dueAssigned("a",now.minusHours(1),now.plusMinutes(5));var b=sharedBooking("b",1,CarBookingStatus.CANCELLED);setupTrip(a,b,resource(6));assertTrue(service.autoStartDue(a.id));
     var req=new FinishTripRequest(now,true,"Driver called");
     for(var role:List.of(Role.USER,Role.ROOM_MANAGER,Role.VIEWER))assertEquals("FORBIDDEN",assertThrows(AppException.class,()->service.finish(a.id,req,user("admin","admin@youngonevn.com",role))).getCode());
     for(var role:List.of(Role.ADMIN,Role.CAR_MANAGER)){User inactive=user("disabled","disabled@youngonevn.com",role);inactive.setEnabled(false);assertEquals("FORBIDDEN",assertThrows(AppException.class,()->service.finish(a.id,req,inactive)).getCode());}
@@ -727,10 +737,38 @@ class CarBookingServiceTest {
     assertThrows(AppException.class,()->service.selfReturn(leg.id,req,user("r1","r@youngonevn.com",Role.USER)));
     CarBooking saved=service.selfReturn(leg.id,req,user("dispatch","dispatch@youngonevn.com",Role.CAR_MANAGER));assertNotNull(saved.selfReturnAt);assertEquals(CarBookingStatus.CANCELLED,saved.status);
   }
-  @Test void joinRejectsReturnPreferenceOnDifferentDayEvenWithReview(){
+  @Test void dispatchConfirmsNewCommonTimeForReturnAndOutbound(){
     var a=sharedBooking("a",2,CarBookingStatus.ASSIGNED);a.vehicleId="v1";a.driverId="d1";
-    var b=sharedBooking("b",1,CarBookingStatus.APPROVED);b.parentRequestId="parent";b.preferredReturnAt=a.pickupAt.plusDays(2);setupTrip(a,b,resource(6));
-    assertEquals("TRIP_DAY_MISMATCH",assertThrows(AppException.class,()->service.joinTrip(b.id,new JoinTripRequest(a.id,true,a.pickupAt,a.returnAt,List.of(b.id)),user("dispatch","dispatch@youngonevn.com",Role.CAR_MANAGER))).getCode());verify(bookings,never()).save(any());
+    var b=sharedBooking("b",1,CarBookingStatus.APPROVED);b.parentRequestId="parent";b.waitingSince=a.pickupAt.minusDays(1);b.preferredReturnAt=a.pickupAt.plusMinutes(30);var old=b.preferredReturnAt;
+    setupTrip(a,b,resource(6));
+    Map<String,Long> versions=new HashMap<>();versions.put(a.id,a.version);versions.put(b.id,b.version);
+    var common=a.pickupAt.plusMinutes(15);
+    service.joinTrip(b.id,new JoinTripRequest(a.id,true,common,a.returnAt.plusMinutes(15),List.of(b.id),false,null,true,versions),user("dispatch","dispatch@youngonevn.com",Role.CAR_MANAGER));
+    assertEquals(common,a.pickupAt);assertEquals(a.tripId,b.tripId);assertEquals(old,b.preferredReturnAt);assertEquals(a.pickupAt,b.pickupAt);
+    assertTrue(a.dispatchDraft);assertTrue(b.dispatchDraft);assertTrue(a.dispatchApprovalPending);assertTrue(b.dispatchApprovalPending);
+  }
+  @Test void joinWaitingReturnWithStalePreferenceStagesWholeMixedPlan(){
+    var a=sharedBooking("a",2,CarBookingStatus.ASSIGNED);a.vehicleId="v1";a.driverId="d1";
+    var b=sharedBooking("b",1,CarBookingStatus.APPROVED);b.parentRequestId="parent";b.waitingSince=a.pickupAt.minusDays(1);b.preferredReturnAt=a.pickupAt.minusDays(2);var old=b.preferredReturnAt;
+    setupTrip(a,b,resource(6));
+    Map<String,Long> versions=new HashMap<>();versions.put(a.id,a.version);versions.put(b.id,b.version);
+    service.joinTrip(b.id,new JoinTripRequest(a.id,true,a.pickupAt,a.returnAt,List.of(b.id),true,null,false,versions),user("dispatch","dispatch@youngonevn.com",Role.CAR_MANAGER));
+    assertEquals(a.tripId,b.tripId);assertEquals(old,b.preferredReturnAt);assertEquals(a.pickupAt,b.pickupAt);
+    assertTrue(a.dispatchDraft);assertTrue(b.dispatchDraft);assertTrue(a.dispatchApprovalPending);assertTrue(b.dispatchApprovalPending);
+  }
+  @Test void batchMixedOutboundAndWaitingReturnStagesBothMembers(){
+    var a=sharedBooking("a",1,CarBookingStatus.APPROVED);a.roundTrip=false;
+    var b=sharedBooking("b",1,CarBookingStatus.APPROVED);b.parentRequestId="parent";b.roundTrip=true;b.waitingSince=a.pickupAt.minusDays(1);b.preferredReturnAt=a.pickupAt.minusDays(2);var old=b.preferredReturnAt;
+    setupTrip(a,b,resource(6));
+    service.assignTrip(new BatchAssignRequest(List.of(a.id,b.id),"v1","d1","QA",true,a.pickupAt,a.returnAt),user("dispatch","dispatch@youngonevn.com",Role.CAR_DISPATCHER));
+    assertEquals(a.tripId,b.tripId);assertEquals(old,b.preferredReturnAt);assertTrue(a.dispatchApprovalPending);assertTrue(b.dispatchApprovalPending);assertTrue(a.dispatchDraft);assertTrue(b.dispatchDraft);
+  }
+  @Test void batchWaitingReturnsCanOverrideStalePreferredDates(){
+    var a=sharedBooking("a",1,CarBookingStatus.APPROVED);a.parentRequestId="parent-a";a.roundTrip=true;a.waitingSince=a.pickupAt.minusDays(1);a.preferredReturnAt=a.pickupAt.minusDays(2);
+    var b=sharedBooking("b",1,CarBookingStatus.APPROVED);b.parentRequestId="parent-b";b.roundTrip=true;b.waitingSince=a.waitingSince;b.preferredReturnAt=null;var old=a.preferredReturnAt;
+    setupTrip(a,b,resource(6));var start=a.pickupAt;var end=a.returnAt;
+    service.assignTrip(new BatchAssignRequest(List.of(a.id,b.id),"v1","d1","QA",true,start,end),user("dispatch","dispatch@youngonevn.com",Role.CAR_DISPATCHER));
+    assertEquals(a.tripId,b.tripId);assertEquals(start,b.pickupAt);assertEquals(old,a.preferredReturnAt);assertFalse(Boolean.TRUE.equals(a.dispatchApprovalPending));assertFalse(Boolean.TRUE.equals(b.dispatchApprovalPending));
   }
   @Test void joinRejectsMovedTargetOnDifferentDay(){
     var a=sharedBooking("a",2,CarBookingStatus.ASSIGNED);a.vehicleId="v1";a.driverId="d1";a.requestedPickupAt=a.pickupAt;a.pickupAt=a.pickupAt.plusDays(1);a.returnAt=a.returnAt.plusDays(1);
@@ -862,8 +900,8 @@ class CarBookingServiceTest {
   @Test void cannotSwapCompletedOccurrence(){
     var a=weeklyTrip("week1",-1,CarBookingStatus.COMPLETED);var s=setupSchedule(a,a);assertEquals("INVALID_STATUS",assertThrows(AppException.class,()->service.changeScheduleResources(s.id,new RecurringScheduleService.ResourceChange(a.id,null,"d2","Sick leave",false,a.version,s.version),user("admin","a@youngonevn.com",Role.ADMIN))).getCode());verify(bookings,never()).save(any());
   }
-  @Test void schedulerAssignsApprovedRecurringBookingOnce(){
-    var a=weeklyTrip("week3",1,CarBookingStatus.APPROVED);a.pickupAt=LocalDateTime.now(clock).plusDays(1);a.returnAt=a.pickupAt.plusHours(1);a.scheduleAutoAssignmentAttempted=false;var s=setupSchedule(a,a);s.preferredDriverId="d2";service.tryScheduledAssignment(a.id);service.tryScheduledAssignment(a.id);assertEquals(CarBookingStatus.ASSIGNED,a.status);assertEquals("d2",a.driverId);assertTrue(a.scheduleAutoAssignmentAttempted);verify(bookings,times(1)).save(a);
+  @Test void schedulerStagesRecurringBookingOnceForManagerReview(){
+    var a=weeklyTrip("week3",1,CarBookingStatus.APPROVED);a.pickupAt=LocalDateTime.now(clock).plusDays(1);a.returnAt=a.pickupAt.plusHours(1);a.scheduleAutoAssignmentAttempted=false;var s=setupSchedule(a,a);s.preferredDriverId="d2";service.tryScheduledAssignment(a.id);service.tryScheduledAssignment(a.id);assertEquals(CarBookingStatus.ASSIGNED,a.status);assertEquals("d2",a.driverId);assertTrue(a.scheduleAutoAssignmentAttempted);assertEquals(Boolean.TRUE,a.dispatchApprovalPending);assertTrue(a.dispatchDraft);assertNull(a.dispatchSubmittedById);verify(mail,never()).alertDispatchReviewers(any(),any(),anyList(),anyString(),anyString());verify(bookings,times(1)).save(a);
   }
   @Test void recurringFutureReservationDoesNotReleaseRunningVehicle(){
     var running=weeklyTrip("running",0,CarBookingStatus.IN_PROGRESS);running.pickupAt=LocalDateTime.now(clock).minusHours(1);running.returnAt=LocalDateTime.now(clock).plusHours(1);
@@ -871,6 +909,27 @@ class CarBookingServiceTest {
     setupSchedule(next,running,next);Driver assignedDriver=new Driver();assignedDriver.id="d1";assignedDriver.active=true;assignedDriver.fullName="Original";when(drivers.findById("d1")).thenReturn(Optional.of(assignedDriver));service.tryScheduledAssignment(next.id);
     assertEquals(CarBookingStatus.ASSIGNED,next.status);assertEquals(CarBookingStatus.IN_PROGRESS,running.status);
     verify(bookings,never()).save(running);
+  }
+  @Test void earlyStartRequiresCompletedOutboundExplicitConfirmationAndFreshVersion(){
+    LocalDateTime now=LocalDateTime.now(clock);
+    var parent=sharedBooking("out",1,CarBookingStatus.COMPLETED);parent.completedAt=now.minusHours(1);
+    var leg=sharedBooking("back",1,CarBookingStatus.ASSIGNED);leg.parentRequestId=parent.id;
+    leg.version=4L;leg.advanceScheduledReturn=true;leg.vehicleId="v1";leg.driverId="d1";
+    leg.pickupAt=now.plusDays(2);leg.returnAt=leg.pickupAt.plusHours(1);leg.waitingSince=parent.completedAt;
+    setupTrip(leg,parent,resource(6));
+    var actor=user("fleet","fleet@youngonevn.com",Role.CAR_DISPATCHER);
+    var confirm=new EarlyReturnStart(true,Map.of(leg.id,4L));
+    assertFalse(service.autoStartDue(leg.id));
+    assertThrows(AppException.class,()->service.start(leg.id,actor));
+    assertThrows(AppException.class,()->service.start(leg.id,actor,false,null,new EarlyReturnStart(true,Map.of(leg.id,3L))));
+    parent.status=CarBookingStatus.IN_PROGRESS;
+    assertThrows(AppException.class,()->service.start(leg.id,actor,false,null,confirm));
+    verify(bookings,never()).save(any(CarBooking.class));
+    parent.status=CarBookingStatus.COMPLETED;
+    service.start(leg.id,actor,false,null,confirm);
+    assertEquals(CarBookingStatus.IN_PROGRESS,leg.status);
+    assertEquals(now,leg.startedAt);assertFalse(leg.startedAutomatically);
+    assertEquals(now.plusDays(2),leg.pickupAt);
   }
   @Test void advanceReturnUsesSeparateDriverAndStableId(){
     var a=weeklyTrip("out",1,CarBookingStatus.ASSIGNED);a.roundTrip=true;a.pickupAt=LocalDateTime.now(clock).plusHours(1);a.returnAt=a.pickupAt.plusHours(1);a.preferredReturnAt=a.returnAt.plusHours(1);a.plannedReturnDurationMinutes=60;
@@ -889,14 +948,108 @@ class CarBookingServiceTest {
     assertEquals("d1",out.driverId);assertEquals("d1",s.preferredDriverId);assertEquals("d2",leg.driverId);assertEquals("d2",s.returnPreferredDriverId);assertFalse(s.returnSameResources);
   }
 
-  @Test void fixedOrdinaryJoinPreservesTargetAndMovesOnlyIncoming(){
+  @Test void explicitSharedScheduleChangePreservesCurrentBookings(){
+    var a=sharedBooking("a",1,CarBookingStatus.ASSIGNED);a.vehicleId="v1";a.driverId="d1";a.version=1L;
+    var b=sharedBooking("b",1,CarBookingStatus.APPROVED);b.version=2L;setupTrip(a,b,resource(4));
+    var start=a.pickupAt.plusMinutes(30);var end=a.returnAt.plusMinutes(30);
+    var req=new JoinTripRequest(a.id,true,start,end,List.of(b.id),false,null,true,Map.of(a.id,1L,b.id,2L));
+    var preview=service.previewJoin(b.id,req,user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER));
+    assertEquals("TIME",preview.reason());assertTrue(preview.separateProposal());
+    assertEquals("JOIN_REVIEW_REQUIRED",assertThrows(AppException.class,()->service.joinTrip(b.id,req,user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER))).getCode());
+    verify(bookings,never()).save(any(CarBooking.class));
+  }
+  @Test void explicitSharedScheduleChangeRejectsStaleAndDuplicatePassengers(){
+    var a=sharedBooking("a",1,CarBookingStatus.ASSIGNED);a.vehicleId="v1";a.driverId="d1";a.version=1L;
+    var b=sharedBooking("b",1,CarBookingStatus.APPROVED);b.version=2L;setupTrip(a,b,resource(4));
+    var start=a.pickupAt.plusMinutes(30);var end=a.returnAt.plusMinutes(30);var admin=user("admin","ops@youngonevn.com",Role.ADMIN);
+    var stale=new JoinTripRequest(a.id,true,start,end,List.of(b.id),false,null,true,Map.of(a.id,0L,b.id,2L));
+    assertEquals("STALE_BOOKING",assertThrows(AppException.class,()->service.joinTrip(b.id,stale,admin)).getCode());
+    var person=new PassengerDetail("Same","IT","EMP-1",null);a.passengerDetails=List.of(person);b.passengerDetails=List.of(person);
+    var req=new JoinTripRequest(a.id,true,start,end,List.of(b.id),false,null,true,Map.of(a.id,1L,b.id,2L));
+    assertEquals("PASSENGER_TIME_CONFLICT",assertThrows(AppException.class,()->service.joinTrip(b.id,req,admin)).getCode());verify(bookings,never()).save(any());
+  }
+  @Test void fixedOrdinaryJoinWithoutApprovalEvidenceRequiresProposal(){
     var target=sharedBooking("target",2,CarBookingStatus.ASSIGNED);target.vehicleId="v1";target.driverId="d1";target.tripId="target-trip";
     var source=sharedBooking("source",2,CarBookingStatus.ASSIGNED);source.vehicleId="v2";source.driverId="d2";source.tripId="source-trip";source.pickupAt=target.pickupAt.plusMinutes(30);source.returnAt=target.returnAt.plusMinutes(30);
     setupTrip(target,source,resource(4));var oldStart=source.pickupAt;var start=target.pickupAt;var end=target.returnAt;
-    service.joinTrip(source.id,new JoinTripRequest(target.id,true,start,end,List.of(source.id),true),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER));
-    assertEquals("target-trip",source.tripId);assertEquals("v1",source.vehicleId);assertEquals("d1",source.driverId);
-    assertEquals(start,source.pickupAt);assertEquals(end,source.returnAt);assertEquals(oldStart,source.requestedPickupAt);
-    assertEquals(start,target.pickupAt);assertEquals(end,target.returnAt);verify(bookings,never()).save(same(target));verify(bookings).save(same(source));
+    target.version=1L;source.version=2L;
+    var preview=service.previewJoin(source.id,new JoinTripRequest(target.id,true,start,end,List.of(source.id),true,null,false,Map.of(target.id,1L,source.id,2L)),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER));
+    assertEquals("UNREVIEWED",preview.reason());assertTrue(preview.separateProposal());
+    assertEquals("JOIN_REVIEW_REQUIRED",assertThrows(AppException.class,()->service.joinTrip(source.id,new JoinTripRequest(target.id,true,start,end,List.of(source.id),true,null,false,Map.of(target.id,1L,source.id,2L)),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER))).getCode());
+    verify(bookings,never()).save(any(CarBooking.class));
+  }
+  private void markDispatchApproved(CarBooking target){
+    target.dispatchDraft=false;target.dispatchApprovalPending=false;target.dispatchEverApproved=true;
+    target.dispatchSubmissionId="review-1";target.dispatchReviewedById="fleet-manager";
+    target.dispatchReviewedAt=LocalDateTime.now(clock);
+  }
+  @Test void sameRouteAndTimeJoinReusesApprovedPlanWithoutRewritingTarget(){
+    var target=sharedBooking("target",2,CarBookingStatus.ASSIGNED);target.vehicleId="v1";target.driverId="d1";target.tripId="target-trip";target.version=1L;markDispatchApproved(target);
+    var source=sharedBooking("source",2,CarBookingStatus.APPROVED);source.version=2L;source.pickupAt=target.pickupAt.plusMinutes(30);source.returnAt=target.returnAt.plusMinutes(30);
+    setupTrip(target,source,resource(4));var oldTime=source.pickupAt;
+    service.joinTrip(source.id,new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id),true,null,false,Map.of(target.id,1L,source.id,2L)),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER));
+    assertEquals("target-trip",source.tripId);assertEquals("v1",source.vehicleId);assertEquals("d1",source.driverId);assertEquals("Driver",source.assignedDriverName);
+    assertEquals(oldTime,source.requestedPickupAt);assertEquals(target.pickupAt,source.pickupAt);assertEquals(target.returnAt,source.returnAt);
+    assertFalse(source.dispatchDraft);assertFalse(source.dispatchApprovalPending);assertTrue(source.dispatchEverApproved);
+    assertEquals(target.dispatchSubmissionId,source.dispatchSubmissionId);assertEquals(target.dispatchReviewedAt,source.dispatchReviewedAt);
+    verify(bookings,never()).save(same(target));verify(bookings).save(same(source));
+  }
+  @Test void approvedReturnAcceptsOneWayPassengerWithoutRestaging(){
+    var target=sharedBooking("target",1,CarBookingStatus.ASSIGNED);
+    target.parentRequestId="out";target.waitingSince=LocalDateTime.now(clock);target.vehicleId="v1";target.driverId="d1";
+    target.version=1L;markDispatchApproved(target);
+    var source=sharedBooking("source",1,CarBookingStatus.APPROVED);source.version=2L;source.roundTrip=false;
+    setupTrip(target,source,resource(4));var actor=user("dispatcher","ops@youngonevn.com",Role.CAR_DISPATCHER);
+    var r=new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id),true,null,false,Map.of(target.id,1L,source.id,2L));
+    assertFalse(service.previewJoin(source.id,r,actor).requiresReview());
+    verify(bookings,never()).save(any(CarBooking.class));
+    service.joinTrip(source.id,r,actor);
+    assertEquals(target.dispatchReviewedById,source.dispatchReviewedById);assertFalse(source.dispatchDraft);
+    assertEquals(target.id,source.tripId);assertEquals("out",target.parentRequestId);assertNull(source.parentRequestId);
+    verify(bookings,never()).save(same(target));verify(bookings).save(same(source));
+  }
+  @Test void rejectedMergeLeavesOriginalAssignmentsUntouched(){
+    var target=sharedBooking("target",1,CarBookingStatus.ASSIGNED);
+    target.vehicleId="v1";target.driverId="d1";target.version=1L;markDispatchApproved(target);
+    var source=sharedBooking("source",1,CarBookingStatus.APPROVED);source.version=2L;
+    setupTrip(target,source,resource(4));
+    var repo=mock(JoinProposalRepository.class);service.configureJoinProposals(repo);
+    User actor=user("dispatcher","ops@youngonevn.com",Role.CAR_DISPATCHER);
+    User reviewer=user("reviewer","reviewer@youngonevn.com",Role.CAR_MANAGER);
+    when(users.findByRoleInAndEnabledTrue(List.of(Role.CAR_MANAGER))).thenReturn(List.of(reviewer));
+    when(bookings.findByStatusInOrderByCreatedAtDesc(anyList())).thenReturn(List.of(target,source));
+    var r=new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id),true,null,false,
+        Map.of(target.id,1L,source.id,2L),null,null,true);
+    var result=service.proposeJoin(source.id,r,reviewer.getId(),actor);
+    var captor=org.mockito.ArgumentCaptor.forClass(JoinProposal.class);
+    verify(repo).save(captor.capture());when(repo.findById(result.submissionId())).thenReturn(Optional.of(captor.getValue()));
+    var rejected=service.decideJoin(result.submissionId(),new DispatchDecisionRequest(false,"Cost",r.versions()),reviewer);
+    assertEquals("REJECTED",rejected.state());assertEquals(CarBookingStatus.APPROVED,source.status);
+    assertEquals("review-1",target.dispatchSubmissionId);verify(bookings,never()).save(any(CarBooking.class));
+  }
+  @Test void changingApprovedTargetTimeRequiresNewReview(){
+    var target=sharedBooking("target",1,CarBookingStatus.ASSIGNED);target.vehicleId="v1";target.driverId="d1";target.version=1L;markDispatchApproved(target);
+    var source=sharedBooking("source",1,CarBookingStatus.APPROVED);source.version=2L;setupTrip(target,source,resource(4));
+    var preview=service.previewJoin(source.id,new JoinTripRequest(target.id,true,target.pickupAt.plusMinutes(30),target.returnAt.plusMinutes(30),List.of(source.id),false,null,true,Map.of(target.id,1L,source.id,2L)),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER));
+    assertEquals("TIME",preview.reason());assertTrue(preview.separateProposal());
+    assertEquals("JOIN_REVIEW_REQUIRED",assertThrows(AppException.class,()->service.joinTrip(source.id,new JoinTripRequest(target.id,true,target.pickupAt.plusMinutes(30),target.returnAt.plusMinutes(30),List.of(source.id),false,null,true,Map.of(target.id,1L,source.id,2L)),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER))).getCode());
+    verify(bookings,never()).save(any(CarBooking.class));
+  }
+  @Test void addingStopToApprovedTargetRequiresNewReview(){
+    var target=sharedBooking("target",1,CarBookingStatus.ASSIGNED);target.vehicleId="v1";target.driverId="d1";target.version=1L;markDispatchApproved(target);
+    var source=sharedBooking("source",1,CarBookingStatus.APPROVED);source.version=2L;source.destination="Factory B";setupTrip(target,source,resource(4));
+    var preview=service.previewJoin(source.id,new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id),true,List.of("name:office","name:hcm","name:factory b"),false,Map.of(target.id,1L,source.id,2L)),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER));
+    assertEquals("ROUTE",preview.reason());assertTrue(preview.separateProposal());
+    assertEquals("JOIN_REVIEW_REQUIRED",assertThrows(AppException.class,()->service.joinTrip(source.id,new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id),true,List.of("name:office","name:hcm","name:factory b"),false,Map.of(target.id,1L,source.id,2L)),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER))).getCode());
+    verify(bookings,never()).save(any(CarBooking.class));
+  }
+  @Test void firstSpecialRequestApprovalIsNotBypassed(){
+    var target=sharedBooking("target",1,CarBookingStatus.ASSIGNED);target.vehicleId="v1";target.driverId="d1";target.version=1L;markDispatchApproved(target);
+    var source=sharedBooking("source",1,CarBookingStatus.APPROVED);source.version=2L;source.specialRequest=true;setupTrip(target,source,resource(4));
+    var preview=service.previewJoin(source.id,new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id),true,null,false,Map.of(target.id,1L,source.id,2L)),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER));
+    assertEquals("SPECIAL",preview.reason());assertTrue(preview.separateProposal());
+    assertEquals("JOIN_REVIEW_REQUIRED",assertThrows(AppException.class,()->service.joinTrip(source.id,new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id),true,null,false,Map.of(target.id,1L,source.id,2L)),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER))).getCode());
+    verify(bookings,never()).save(any(CarBooking.class));
   }
   @Test void fixedOrdinaryJoinRequiresConfirmationAndCurrentTargetTime(){
     var target=sharedBooking("target",2,CarBookingStatus.ASSIGNED);target.vehicleId="v1";target.driverId="d1";
@@ -928,12 +1081,17 @@ class CarBookingServiceTest {
     var result=service.create(passengerRequest(existing.pickupAt,new PassengerDetail("C","IT","E-C","c@youngonevn.com")),owner);
     assertEquals("C",result.passengerDetails.get(0).fullName());
   }
-  @Test void differentRequesterCannotBookSamePassengerAtSameTime(){
-    var existing=booking();existing.status=CarBookingStatus.APPROVED;existing.passengerDetails=List.of(new PassengerDetail("B","IT","E-B","b@youngonevn.com"));
+  @Test void differentRequesterCannotBookSamePassengerWithReservedOverlap(){
+    var existing=booking();existing.status=CarBookingStatus.ASSIGNED;existing.passengerDetails=List.of(new PassengerDetail("B","IT","E-B","b@youngonevn.com"));
     existingPassengerBooking(existing);
     var owner=user("another","another@youngonevn.com",Role.USER);
     assertEquals("PASSENGER_TIME_CONFLICT",assertThrows(AppException.class,()->service.create(passengerRequest(existing.pickupAt,new PassengerDetail("B updated","IT","e-b",null)),owner)).getCode());
     verify(bookings,never()).save(any());
+  }
+  @Test void pendingUnassignedRequestDoesNotBlockPassengerSchedule(){
+    var existing=booking();existing.status=CarBookingStatus.APPROVED;existing.passengerDetails=List.of(new PassengerDetail("B","IT","E-B",null));existingPassengerBooking(existing);
+    var owner=user("another","another@youngonevn.com",Role.USER);
+    assertNotNull(service.create(passengerRequest(existing.pickupAt,new PassengerDetail("B","IT","E-B",null)),owner));
   }
   @Test void samePassengerCanCreateAdjacentRequest(){
     var existing=booking();existing.status=CarBookingStatus.APPROVED;var passenger=new PassengerDetail("B","IT","E-B","b@youngonevn.com");existing.passengerDetails=List.of(passenger);
@@ -946,7 +1104,9 @@ class CarBookingServiceTest {
     var source=sharedBooking("source",1,CarBookingStatus.APPROVED);source.requesterId=target.requesterId;
     target.passengerDetails=List.of(new PassengerDetail("B","IT","B1",null));source.passengerDetails=List.of(new PassengerDetail("C","IT","C1",null));
     setupTrip(target,source,resource(4));
-    service.joinTrip(source.id,new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id),true),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER));
+    target.version=1L;source.version=2L;
+    markDispatchApproved(target);
+    service.joinTrip(source.id,new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id),true,null,false,Map.of(target.id,1L,source.id,2L)),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER));
     assertEquals("target-trip",source.tripId);
   }
   @Test void revokedDesignatedManagerCannotApproveRejectOrUseEmailLink(){
@@ -965,5 +1125,305 @@ class CarBookingServiceTest {
     assertThrows(AppException.class,()->service.reassignApprover(b.id,next,0L,admin));
     assertEquals(next,service.reassignApprover(b.id,next,1L,admin).managerEmail);assertEquals(CarBookingStatus.PENDING_APPROVAL,b.status);
     verify(directory).requireManager(eq(next),any(User.class));verify(audit).save(any(CarAuditEvent.class));
+  }
+  @Test void dispatchDraftCannotStartManuallyOrAutomatically(){
+    var b=removableBooking();b.dispatchApprovalPending=true;b.dispatchSubmittedById="dispatcher";
+    when(bookings.findById(b.id)).thenReturn(Optional.of(b));
+    when(bookings.findByStatusInOrderByCreatedAtDesc(anyList())).thenReturn(List.of(b));
+    assertEquals("DISPATCH_APPROVAL_REQUIRED",assertThrows(AppException.class,()->service.start(b.id,user("dispatcher","dispatcher@youngonevn.com",Role.CAR_DISPATCHER))).getCode());
+    assertFalse(service.autoStartDue(b.id));verify(bookings,never()).save(any());
+  }
+  @Test void dispatcherCannotReviewOwnPlanAndManagerCannotReviewStalePlan(){
+    var b=removableBooking();b.dispatchApprovalPending=true;b.dispatchSubmittedById="dispatcher";
+    when(bookings.findById(b.id)).thenReturn(Optional.of(b));when(bookings.findByStatusInOrderByCreatedAtDesc(anyList())).thenReturn(List.of(b));
+    assertEquals("FORBIDDEN",assertThrows(AppException.class,()->service.reviewDispatch(b.id,new DispatchDecisionRequest(true,"",Map.of(b.id,3L)),user("dispatcher","dispatcher@youngonevn.com",Role.CAR_DISPATCHER))).getCode());
+    assertEquals("STALE_BOOKING",assertThrows(AppException.class,()->service.reviewDispatch(b.id,new DispatchDecisionRequest(true,"",Map.of(b.id,2L)),user("fleet","fleet@youngonevn.com",Role.CAR_MANAGER))).getCode());
+    verify(bookings,never()).save(any());
+  }
+  @Test void reviewDispatchRequiresExplicitDecision(){
+    assertEquals("REQUIRED_FIELD",assertThrows(AppException.class,()->service.reviewDispatch("id",new DispatchDecisionRequest(null,"",Map.of()),user("fleet","fleet@youngonevn.com",Role.CAR_MANAGER))).getCode());
+    verify(bookings,never()).save(any());
+  }
+  @Test void reviewDispatchChecksAllTripMembersIncludingPreviouslyApprovedMembers(){
+    var pending=sharedBooking("a",1,CarBookingStatus.ASSIGNED);var confirmed=sharedBooking("b",1,CarBookingStatus.ASSIGNED);
+    pending.tripId="shared";confirmed.tripId="shared";pending.version=1L;confirmed.version=2L;pending.dispatchApprovalPending=true;pending.dispatchSubmittedById="dispatch";
+    when(bookings.findById(pending.id)).thenReturn(Optional.of(pending));when(bookings.findByStatusInOrderByCreatedAtDesc(anyList())).thenReturn(List.of(pending,confirmed));
+    var manager=user("fleet","fleet@youngonevn.com",Role.CAR_MANAGER);
+    assertEquals("STALE_BOOKING",assertThrows(AppException.class,()->service.reviewDispatch(pending.id,new DispatchDecisionRequest(true,"",Map.of(pending.id,1L)),manager)).getCode());
+    assertEquals("STALE_BOOKING",assertThrows(AppException.class,()->service.reviewDispatch(pending.id,new DispatchDecisionRequest(true,"",Map.of(pending.id,1L,confirmed.id,1L)),manager)).getCode());
+    verify(bookings,never()).save(any());
+  }
+  @Test void tenRequestsSendOneReviewOnlyAfterExplicitSubmitAndApproveTogether(){
+    List<CarBooking> group=new ArrayList<>();Map<String,Long> versions=new LinkedHashMap<>();
+    for(int i=0;i<10;i++){var b=sharedBooking("batch-"+i,1,CarBookingStatus.APPROVED);b.requesterName="Person "+i;b.requesterEmail="p"+i+"@youngonevn.com";b.version=1L;group.add(b);versions.put(b.id,b.version);when(bookings.findById(b.id)).thenReturn(Optional.of(b));}
+    var v=resource(16);var d=new Driver();d.id="d1";d.active=true;d.fullName="Driver";
+    when(vehicles.findById(v.id)).thenReturn(Optional.of(v));when(drivers.findById(d.id)).thenReturn(Optional.of(d));
+    when(bookings.findByStatusInOrderByCreatedAtDesc(anyList())).thenReturn(group);when(bookings.findAllByOrderByCreatedAtDesc()).thenReturn(group);
+    when(bookings.save(any(CarBooking.class))).thenAnswer(inv->inv.getArgument(0));
+    var dispatcher=user("dispatch","dispatch@youngonevn.com",Role.CAR_DISPATCHER);var manager=user("manager","manager@youngonevn.com",Role.CAR_MANAGER);var other=user("other","other@youngonevn.com",Role.CAR_MANAGER);
+    when(users.findByRoleInAndEnabledTrue(List.of(Role.CAR_MANAGER))).thenReturn(List.of(manager,other));
+    service.assignTrip(new BatchAssignRequest(group.stream().map(x->x.id).toList(),v.id,d.id,"",true,group.get(0).pickupAt,group.get(0).returnAt),dispatcher);
+    assertTrue(group.stream().allMatch(x->Boolean.TRUE.equals(x.dispatchDraft)&&Boolean.TRUE.equals(x.dispatchApprovalPending)));
+    assertEquals(1,group.stream().map(x->x.tripId).distinct().count());assertTrue(service.dispatchInbox(manager).isEmpty());
+    verify(mail,never()).alertDispatchReviewers(any(),any(),anyList(),anyString(),anyString());
+    assertThrows(AppException.class,()->service.reviewDispatch(group.get(0).id,new DispatchDecisionRequest(true,"",versions),manager));
+    service.submitDispatch(group.get(0).id,versions,manager.getId(),dispatcher);
+    assertEquals(1,service.dispatchInbox(manager).size());assertEquals(10,service.dispatchInbox(manager).get(0).members().size());assertTrue(service.dispatchInbox(other).isEmpty());
+    assertThrows(AppException.class,()->service.submitDispatch(group.get(0).id,versions,manager.getId(),dispatcher));
+    verify(mail,times(1)).alertDispatchReviewers(any(CarBooking.class),eq(dispatcher),eq(List.of(manager)),anyString(),contains("10 request(s)"));
+    assertThrows(AppException.class,()->service.reviewDispatch(group.get(0).id,new DispatchDecisionRequest(true,"",versions),other));
+    service.reviewDispatch(group.get(0).id,new DispatchDecisionRequest(true,"",versions),manager);
+    assertTrue(group.stream().allMatch(x->Boolean.FALSE.equals(x.dispatchApprovalPending)&&Boolean.FALSE.equals(x.dispatchDraft)&&Objects.equals(x.assignedDriverName,d.fullName)&&Objects.equals(x.assignedVehiclePlate,v.plateNumber)));assertTrue(service.dispatchInbox(manager).isEmpty());
+    assertEquals(1,service.dispatchHistory(manager).size());assertEquals(10,service.dispatchHistory(manager).get(0).members().size());
+    assertThrows(AppException.class,()->service.reviewDispatch(group.get(0).id,new DispatchDecisionRequest(true,"",versions),manager));
+  }
+  @Test void recallRetainsReservationAndRejectsOldApproval(){
+    var a=sharedBooking("recall",1,CarBookingStatus.ASSIGNED);a.tripId="trip";a.version=1L;a.vehicleId="v1";a.driverId="d1";a.dispatchApprovalPending=true;a.dispatchDraft=false;a.dispatchSubmittedById="dispatch";a.dispatchSubmissionId="old";
+    when(bookings.findById(a.id)).thenReturn(Optional.of(a));when(bookings.findByStatusInOrderByCreatedAtDesc(anyList())).thenReturn(List.of(a));when(bookings.save(any(CarBooking.class))).thenAnswer(inv->inv.getArgument(0));
+    var dispatcher=user("dispatch","dispatch@youngonevn.com",Role.CAR_DISPATCHER);var manager=user("manager","manager@youngonevn.com",Role.CAR_MANAGER);
+    service.recallDispatch(a.id,Map.of(a.id,1L),dispatcher);assertTrue(a.dispatchDraft);assertNull(a.dispatchSubmissionId);assertEquals("v1",a.vehicleId);assertEquals("trip",a.tripId);assertTrue(service.dispatchInbox(manager).isEmpty());
+    assertThrows(AppException.class,()->service.reviewDispatch(a.id,new DispatchDecisionRequest(true,"",Map.of(a.id,1L)),manager));
+    verify(mail,never()).alertDispatchReviewers(any(),any(),anyList(),anyString(),anyString());
+  }
+  @Test void unpublishedDraftIsRedactedInOwnerAndPassengerViewsAndCannotBeApproved(){
+    var b=removableBooking();b.dispatchApprovalPending=true;b.dispatchDraft=true;
+    b.assignedVehiclePlate="29A-12345";b.assignedDriverName="Driver";b.assignedDriverPhone="0123";
+    var owner=user(b.requesterId,b.requesterEmail,Role.USER);var manager=user("fleet","fleet@youngonevn.com",Role.CAR_MANAGER);
+    var guest=user("guest","guest@youngonevn.com",Role.USER);
+    when(bookings.findById(b.id)).thenReturn(Optional.of(b));when(bookings.findByRequesterIdOrderByCreatedAtDesc(b.requesterId)).thenReturn(List.of(b));
+    when(bookings.findSharedByPassengerEmail("guest@youngonevn.com")).thenReturn(List.of(b));when(bookings.findByStatusInOrderByCreatedAtDesc(anyList())).thenReturn(List.of(b));
+    for(CarBooking visible:List.of(service.mine(owner).get(0),service.read(b.id,owner),service.shared(guest).get(0))){
+      assertEquals(CarBookingStatus.APPROVED,visible.status);assertNull(visible.vehicleId);assertNull(visible.driverId);assertNull(visible.assignedDriverName);assertNull(visible.assignedDriverPhone);assertNull(visible.tripId);
+    }
+    assertNull(service.bookingVehiclePhoto(b.id,owner).base64());assertNull(service.bookingVehiclePhoto(b.id,guest).base64());
+    assertEquals("d1",service.read(b.id,manager).driverId);assertEquals(CarBookingStatus.ASSIGNED,b.status);assertEquals("Driver",b.assignedDriverName);
+    assertTrue(service.dispatchInbox(manager).isEmpty());assertThrows(AppException.class,()->service.reviewDispatch(b.id,new DispatchDecisionRequest(true,"",Map.of(b.id,3L)),manager));
+    b.dispatchDraft=false; // Invalid legacy pending row: no submission evidence.
+    assertTrue(service.dispatchInbox(manager).isEmpty());assertThrows(AppException.class,()->service.reviewDispatch(b.id,new DispatchDecisionRequest(true,"",Map.of(b.id,3L)),manager));
+    b.dispatchSubmissionId="submitted";b.dispatchSubmittedById="dispatch";b.dispatchApproverId=manager.getId();
+    assertEquals(1,service.dispatchInbox(manager).size());assertNull(service.mine(owner).get(0).assignedDriverName);assertEquals(CarBookingStatus.ASSIGNED,service.mine(owner).get(0).status);
+    verify(bookings,never()).save(any());
+  }
+  @Test void alreadyApprovedLegacyBookingFillsMissingSnapshotsWithoutDatabaseWrites(){
+    var b=removableBooking();b.dispatchApprovalPending=false;b.dispatchDraft=false;
+    var v=resource(7);var d=new Driver();d.id=b.driverId;d.fullName="Driver";d.phone="0123";
+    when(vehicles.findById(b.vehicleId)).thenReturn(Optional.of(v));when(drivers.findById(b.driverId)).thenReturn(Optional.of(d));when(bookings.findByRequesterIdOrderByCreatedAtDesc(b.requesterId)).thenReturn(List.of(b));
+    var view=service.mine(user(b.requesterId,b.requesterEmail,Role.USER)).get(0);
+    assertEquals("Driver",view.assignedDriverName);assertEquals("0123",view.assignedDriverPhone);assertEquals(v.plateNumber,view.assignedVehiclePlate);assertNull(b.assignedDriverName);verify(bookings,never()).save(any());
+  }
+
+  @Test void runningTripCanReserveIndependentOnwardLegWithoutChangingFirstLeg(){
+    var now=LocalDateTime.now(clock);var a=dueAssigned("a",now.minusHours(1),now.plusHours(1));a.status=CarBookingStatus.IN_PROGRESS;a.startedAt=now.minusHours(1);a.tripId="trip-a";a.version=1L;
+    var b=sharedBooking("b",4,CarBookingStatus.APPROVED);b.pickupLocation=a.destination;b.destination="Point C";b.pickupAt=a.returnAt;b.returnAt=b.pickupAt.plusHours(1);b.version=2L;
+    setupTrip(a,b,resource(4));var operator=user("operator","ops@youngonevn.com",Role.CAR_MANAGER);
+    var req=new JoinTripRequest(a.id,true,b.pickupAt,b.returnAt,List.of(b.id),false,null,true,Map.of(a.id,1L,b.id,2L));
+    var saved=service.joinTrip(b.id,req,operator);
+    assertEquals("trip-a",saved.continuationOfTripId);assertNotEquals(a.tripId,saved.tripId);assertEquals(List.of(a.id),saved.continuationPredecessorIds);assertEquals(a.vehicleId,saved.vehicleId);assertEquals(a.driverId,saved.driverId);assertTrue(saved.dispatchDraft);assertEquals(CarBookingStatus.ASSIGNED,saved.status);assertNull(saved.startedAt);assertEquals(CarBookingStatus.IN_PROGRESS,a.status);verify(bookings,never()).save(same(a));
+    assertFalse(service.autoStartDue(saved.id));
+    // Simulate subsequent approval, then confirm predecessor completion separately.
+    saved.dispatchDraft=false;saved.dispatchApprovalPending=false;saved.pickupAt=now;saved.returnAt=now.plusHours(1);
+    assertThrows(AppException.class,()->service.start(saved.id,operator));
+    service.finish(a.id,new FinishTripRequest(now,true,"Driver confirmed arrival at point 2"),operator);
+    assertEquals(CarBookingStatus.COMPLETED,a.status);assertEquals(CarBookingStatus.ASSIGNED,saved.status);assertNull(saved.startedAt);
+    service.start(saved.id,operator);assertEquals(CarBookingStatus.IN_PROGRESS,saved.status);
+  }
+  @Test void runningTripContinuationRejectsWrongPickupAndStaleVersions(){
+    var now=LocalDateTime.now(clock);var a=dueAssigned("a",now.minusHours(1),now.plusHours(1));a.status=CarBookingStatus.IN_PROGRESS;a.startedAt=now.minusHours(1);a.version=1L;
+    var b=sharedBooking("b",1,CarBookingStatus.APPROVED);b.destination="Point C";b.pickupAt=a.returnAt;b.returnAt=b.pickupAt.plusHours(1);b.version=2L;setupTrip(a,b,resource(4));
+    var operator=user("operator","ops@youngonevn.com",Role.CAR_MANAGER);var req=new JoinTripRequest(a.id,true,b.pickupAt,b.returnAt,List.of(b.id),false,null,true,Map.of(a.id,0L,b.id,2L));
+    assertEquals("ROUTE_MISMATCH",assertThrows(AppException.class,()->service.joinTrip(b.id,req,operator)).getCode());
+    b.pickupLocation=a.destination;assertEquals("STALE_BOOKING",assertThrows(AppException.class,()->service.joinTrip(b.id,req,operator)).getCode());verify(bookings,never()).save(any());
+  }
+  @Test void viewerAndStaleCancelAreRejected(){
+    var b=booking();b.version=3L;when(bookings.findById(b.id)).thenReturn(Optional.of(b));
+    assertEquals("FORBIDDEN",assertThrows(AppException.class,()->service.cancel(b.id,user(b.requesterId,b.requesterEmail,Role.VIEWER),3L)).getCode());
+    assertEquals("STALE_BOOKING",assertThrows(AppException.class,()->service.cancel(b.id,user(b.requesterId,b.requesterEmail,Role.USER),2L)).getCode());verify(bookings,never()).save(any());
+  }
+  @Test void runningTripCanPickUpAtRankedIntermediateStopWithoutStartingNewPassengerEarly(){
+    var now=LocalDateTime.now(clock);var a=dueAssigned("a",now.minusHours(1),now.plusHours(1));a.status=CarBookingStatus.IN_PROGRESS;a.startedAt=now.minusHours(1);a.tripId="trip-a";a.version=1L;a.pickupLocationId="p1";a.pickupLocation="Point 1";a.destinationId="p3";a.destination="Point 3";
+    a.dispatchEverApproved=true;a.dispatchReviewedAt=now.minusHours(2);a.dispatchReviewedById="reviewer";
+    var b=sharedBooking("b",1,CarBookingStatus.APPROVED);b.pickupLocationId="p2";b.pickupLocation="Point 2";b.destinationId="p3";b.destination="Point 3";b.pickupAt=now.plusMinutes(15);b.returnAt=a.returnAt;b.version=2L;
+    var locations=mock(CarLocationRepository.class);var stops=new ArrayList<CarLocation>();for(int i=1;i<=3;i++){var stop=new CarLocation();stop.id="p"+i;stop.sortOrder=i;stop.name="Point "+i;stops.add(stop);}when(locations.findAll()).thenReturn(stops);service.configureCorridorLocations(locations);
+    setupTrip(a,b,resource(7));var operator=user("operator","ops@youngonevn.com",Role.CAR_MANAGER);
+    var versions=Map.of(a.id,1L,b.id,2L);
+    assertEquals("DRIVER_CONFIRMATION_REQUIRED",assertThrows(AppException.class,()->service.joinTrip(b.id,new JoinTripRequest(a.id,true,b.pickupAt,b.returnAt,List.of(b.id),false,null,true,versions,"passed"),operator)).getCode());
+    var saved=service.joinTrip(b.id,new JoinTripRequest(a.id,true,b.pickupAt,b.returnAt,List.of(b.id),false,null,true,versions,"ahead"),operator);
+    assertEquals("OVERLAP",saved.runningJoinKind);assertTrue(saved.dispatchDraft);assertEquals(a.tripId,saved.continuationOfTripId);assertNotEquals(a.tripId,saved.tripId);assertNull(saved.startedAt);assertEquals(CarBookingStatus.IN_PROGRESS,a.status);verify(bookings,never()).save(same(a));assertFalse(service.autoStartDue(saved.id));
+    // Simulate fleet approval and reaching the booked pickup time. Full approval is exercised in its own tests.
+    saved.dispatchDraft=false;saved.dispatchApprovalPending=false;saved.pickupAt=now;
+    assertEquals("DRIVER_CONFIRMATION_REQUIRED",assertThrows(AppException.class,()->service.start(saved.id,operator)).getCode());
+    service.start(saved.id,operator,true,2L);assertEquals(CarBookingStatus.IN_PROGRESS,saved.status);
+    service.finish(a.id,new FinishTripRequest(now,true,"Driver confirmed arrival"),operator);
+    assertEquals(CarBookingStatus.IN_PROGRESS,saved.status);assertEquals(CarBookingStatus.COMPLETED,a.status);
+  }
+  private CarBooking activeRoundTrip(){
+    CarBooking a=removableBooking();a.roundTrip=true;a.status=CarBookingStatus.IN_PROGRESS;
+    a.pickupLocation="ST";a.destination="HCM";a.startedAt=LocalDateTime.now(clock).minusDays(3);
+    a.pickupAt=a.startedAt;a.returnAt=a.startedAt.plusHours(3);a.preferredReturnAt=LocalDateTime.now(clock).minusHours(3);
+    when(bookings.findById(a.id)).thenReturn(Optional.of(a));
+    when(bookings.findByStatusInOrderByCreatedAtDesc(anyList())).thenReturn(List.of(a));
+    when(bookings.save(any(CarBooking.class))).thenAnswer(inv->inv.getArgument(0));
+    return a;
+  }
+  private RoundTripFinishRequest bothLegs(){
+    LocalDateTime now=LocalDateTime.now(clock);
+    return new RoundTripFinishRequest(now.minusDays(3).plusHours(3),now.minusHours(3),now,true,"ok",Map.of("b1",3L));
+  }
+  @Test void bothLegsHaveSeparateCompletionTimesAndNoPendingReturn(){
+    CarBooking a=activeRoundTrip();var req=bothLegs();
+    service.finishRoundTrip(a.id,req,user("fleet","fleet@youngonevn.com",Role.CAR_DISPATCHER));
+    assertEquals(req.outboundArrivalAt(),a.completedAt);
+    verify(bookings).save(argThat((CarBooking r)->a.id.equals(r.parentRequestId)&&r.status==CarBookingStatus.COMPLETED&&
+        req.returnDepartureAt().equals(r.startedAt)&&req.completedAt().equals(r.completedAt)&&"HCM".equals(r.pickupLocation)));
+    verify(bookings,times(2)).save(any(CarBooking.class));verify(mail,never()).returnAssignmentRequired(any());
+  }
+  @Test void distinctReturnDaysMustNeverCloseTogether(){
+    CarBooking a=activeRoundTrip(),b=a.detachedView();b.id="other";b.preferredReturnAt=a.preferredReturnAt.plusDays(1);
+    when(bookings.findByStatusInOrderByCreatedAtDesc(anyList())).thenReturn(List.of(a,b));
+    var req=bothLegs();var change=new RoundTripFinishRequest(req.outboundArrivalAt(),req.returnDepartureAt(),null,true,"",Map.of("b1",3L,"other",3L));
+    assertThrows(AppException.class,()->service.finishRoundTrip(a.id,change,user("fleet","fleet@youngonevn.com",Role.CAR_MANAGER)));
+    verify(bookings,never()).save(any(CarBooking.class));assertEquals(CarBookingStatus.IN_PROGRESS,a.status);
+  }
+  @Test void fullClosureRequiresDispatchPermissionAndValidTimes(){
+    var a=activeRoundTrip();var req=bothLegs();
+    assertThrows(AppException.class,()->service.finishRoundTrip(a.id,req,user("r1","r@youngonevn.com",Role.USER)));
+    var invalid=new RoundTripFinishRequest(req.returnDepartureAt(),req.outboundArrivalAt(),null,true,"",req.versions());
+    assertThrows(AppException.class,()->service.finishRoundTrip(a.id,invalid,user("fleet","fleet@youngonevn.com",Role.CAR_MANAGER)));
+    verify(bookings,never()).save(any(CarBooking.class));
+  }
+  @Test void unassignedReturnUsesActualOutboundCrewDespiteOldSuggestions(){
+    var a=activeRoundTrip();var r=a.detachedView();
+    r.id="return-b1";r.parentRequestId=a.id;r.status=CarBookingStatus.APPROVED;r.startedAt=null;r.tripId=null;
+    r.pickupLocation=a.destination;r.destination=a.pickupLocation;r.vehicleId="old";r.driverId="old";
+    r.preferredVehicleId="suggested";r.preferredDriverId="suggested";
+    when(bookings.findById(r.id)).thenReturn(Optional.of(r));
+    service.finishRoundTrip(a.id,bothLegs(),user("fleet","fleet@youngonevn.com",Role.CAR_DISPATCHER));
+    verify(bookings).save(argThat((CarBooking leg)->r.id.equals(leg.id)&&leg.status==CarBookingStatus.COMPLETED&&
+        a.vehicleId.equals(leg.vehicleId)&&a.driverId.equals(leg.driverId)));
+  }
+  @Test void staleReturnConfirmationCannotCloseBothLegs(){
+    var a=activeRoundTrip();var r=a.detachedView();var q=bothLegs();
+    r.id="return-b1";r.parentRequestId=a.id;r.status=CarBookingStatus.ASSIGNED;r.startedAt=null;
+    r.pickupLocation=a.destination;r.destination=a.pickupLocation;r.tripId="return-trip-trip";r.driverId="other";
+    r.pickupAt=q.returnDepartureAt();r.version=4L;
+    when(bookings.findById(r.id)).thenReturn(Optional.of(r));
+    var req=new RoundTripFinishRequest(q.outboundArrivalAt(),q.returnDepartureAt(),q.completedAt(),true,"",q.versions(),
+        a.startedAt,null,true,Map.of(r.id,3L));
+    assertThrows(AppException.class,()->service.finishRoundTrip(a.id,req,user("fleet","fleet@youngonevn.com",Role.CAR_MANAGER)));
+    verify(bookings,never()).save(any(CarBooking.class));
+  }
+  @Test void fullClosureDoesNotOverwriteReassignedReturn(){
+    var a=activeRoundTrip();CarBooking r=a.detachedView();r.id="return-b1";r.parentRequestId=a.id;
+    r.status=CarBookingStatus.ASSIGNED;r.startedAt=null;r.tripId="return-trip-trip";r.driverId="other";
+    when(bookings.findById(r.id)).thenReturn(Optional.of(r));
+    assertThrows(AppException.class,()->service.finishRoundTrip(a.id,bothLegs(),user("fleet","fleet@youngonevn.com",Role.CAR_MANAGER)));
+    verify(bookings,never()).save(any(CarBooking.class));
+  }
+  @Test void dispatcherMayCorrectCompletedLegWithReasonAndVersion(){
+    CarBooking m=removableBooking();m.pickupLocation="ST";m.pickupLocationId="p";m.destination="HCM";m.destinationId="d";
+    m.status=CarBookingStatus.COMPLETED;m.startedAt=m.pickupAt;m.completedAt=m.returnAt;m.driverConfirmedCompletion=true;
+    service.configureTimelines(mock(TripTimelineRepository.class));
+    when(bookings.findById(m.id)).thenReturn(Optional.of(m));
+    when(bookings.save(any(CarBooking.class))).thenAnswer(inv->inv.getArgument(0));
+    Driver d=new Driver();d.id="new";d.fullName="Test";d.active=true;
+    when(drivers.findById("new")).thenReturn(Optional.of(d));
+    User fleet=user("dispatcher","dispatcher@youngonevn.com",Role.CAR_DISPATCHER);
+    var req=new CarBookingService.ClosedCorrection("v1","new",Map.of(),Map.of(m.id,3L),null,"Driver correction",true);
+    assertThrows(AppException.class,()->service.correctCompleted(m.id,req,user("requester","r@youngonevn.com",Role.USER)));
+    assertThrows(AppException.class,()->service.correctCompleted(m.id,new CarBookingService.ClosedCorrection("v1","new",Map.of(),Map.of(m.id,3L),null," ",true),fleet));
+    assertThrows(AppException.class,()->service.correctCompleted(m.id,new CarBookingService.ClosedCorrection("v1","new",Map.of(),Map.of(m.id,2L),null,"reason",true),fleet));
+    verify(bookings,never()).save(any(CarBooking.class));
+    CarBooking saved=service.correctCompleted(m.id,req,fleet);
+    assertEquals("new",saved.driverId);assertEquals(CarBookingStatus.COMPLETED,saved.status);
+    verify(audit).save(argThat((CarAuditEvent e)->e.action.equals("COMPLETED_CORRECTED")&&e.actorId.equals("dispatcher")&&
+        e.details.contains("Driver correction")&&e.details.contains("d1")&&e.details.contains("new")&&e.createdAt!=null));
+  }
+
+  @Test void dispatchCanDetachOneOfTwoReturnsWithoutChangingOtherPassenger(){
+    var a=sharedBooking("return-a",2,CarBookingStatus.APPROVED);
+    var b=sharedBooking("return-b",3,CarBookingStatus.APPROVED);
+    for(var leg:List.of(a,b)){
+      leg.parentRequestId="parent-"+leg.id;
+      leg.requesterEmail=leg.id+"@youngonevn.com";
+      leg.roundTrip=true;
+      leg.version=1L;
+      leg.waitingSince=LocalDateTime.now(clock).minusHours(1);
+    }
+    setupTrip(a,b,resource(6));
+    var dispatcher=user("fleet","fleet@youngonevn.com",Role.CAR_DISPATCHER);
+    var group=service.assignTrip(new BatchAssignRequest(List.of(a.id,b.id),"v1","d1","",true,a.pickupAt,a.returnAt),dispatcher);
+    assertEquals(2,group.size());
+    String trip=a.tripId;
+    assertNotNull(trip);
+    assertEquals(trip,b.tripId);
+    var removed=service.returnToAssignment(a.id,new ReturnToAssignmentRequest(java.util.Map.of(a.id,a.version),false),dispatcher);
+    assertEquals(List.of(a),removed);
+    assertEquals(CarBookingStatus.APPROVED,a.status);
+    assertNull(a.tripId);
+    assertNull(a.vehicleId);
+    assertNull(a.driverId);
+    assertEquals("parent-return-a",a.parentRequestId);
+    assertEquals("parent-return-b",b.parentRequestId);
+    assertEquals(CarBookingStatus.ASSIGNED,b.status);
+    assertEquals(trip,b.tripId);
+    assertEquals("v1",b.vehicleId);
+    assertEquals("d1",b.driverId);
+    assertEquals(3,b.passengers);
+  }
+
+  @Test void completedDriverAndTimeEditValidatesBeforeSavingEither(){
+    var m=removableBooking();
+    m.pickupLocation="ST";m.pickupLocationId="p";m.destination="HCM";m.destinationId="d";
+    m.status=CarBookingStatus.COMPLETED;m.startedAt=LocalDateTime.now(clock).minusHours(3);
+    m.completedAt=m.startedAt.plusHours(1);m.driverConfirmedCompletion=true;
+    var times=mock(TripTimelineRepository.class);
+    service.configureTimelines(times);
+    when(bookings.findById(m.id)).thenReturn(Optional.of(m));
+    when(bookings.save(any(CarBooking.class))).thenAnswer(inv->inv.getArgument(0));
+    Driver driver=new Driver();driver.id="new";driver.fullName="New Driver";driver.active=true;
+    when(drivers.findById("new")).thenReturn(Optional.of(driver));
+    User fleet=user("dispatcher","dispatcher@youngonevn.com",Role.CAR_DISPATCHER);
+    var details=service.closedDetails(m.id,fleet);
+    var first=details.moments().get(0);
+    var bad=new TripTimelinePolicy.Moment("id:d",m.startedAt.minusMinutes(5),null);
+    var invalid=new CarBookingService.ClosedCorrection("v1","new",Map.of(),details.versions(),null,"Correction",true,List.of(first,bad));
+    assertThrows(AppException.class,()->service.correctCompleted(m.id,invalid,fleet));
+    verify(bookings,never()).save(any(CarBooking.class));
+    verify(times,never()).save(any(TripTimeline.class));
+    var last=new TripTimelinePolicy.Moment("id:d",m.completedAt.plusMinutes(5),null);
+    var change=new CarBookingService.ClosedCorrection("v1","new",Map.of(),details.versions(),null,"Correction",true,List.of(first,last));
+    var saved=service.correctCompleted(m.id,change,fleet);
+    assertEquals("new",saved.driverId);
+    assertEquals(m.pickupAt,saved.pickupAt);
+    assertEquals(m.returnAt,saved.returnAt);
+    verify(times).save(argThat((TripTimeline t)->t.moments.equals(List.of(first,last))));
+    verify(audit).save(argThat((CarAuditEvent e)->"COMPLETED_CORRECTED".equals(e.action)
+        &&e.details.contains("Correction")&&e.details.contains(last.arrivalAt().toString())));
+  }
+  @Test void progressRestrictsAccessAndValidatesDates(){
+    var day=LocalDate.of(2026,11,22);
+    assertThrows(AppException.class,()->service.progress(day,day,user("a","a@example.com",Role.USER)));
+    assertThrows(AppException.class,()->service.progress(day.plusDays(1),day,user("a","a@example.com",Role.CAR_MANAGER)));
+    verifyNoInteractions(bookings);
+  }
+  @Test void progressGroupsSharedOvernightTripsAndHidesDrafts(){
+    var date=LocalDate.of(2026,11,22);
+    var a=removableBooking();a.pickupAt=date.minusDays(1).atTime(23,0);a.returnAt=date.atTime(1,0);
+    a.status=CarBookingStatus.IN_PROGRESS;
+    a.tripRoute=List.of(new TripRoutePolicy.Stop("s","S"),new TripRoutePolicy.Stop("c","C"),new TripRoutePolicy.Stop("v","V"));
+    a.plannedStops=List.of(new PlannedStopPolicy.Moment("id:s",null,a.pickupAt),
+      new PlannedStopPolicy.Moment("id:c",date.atStartOfDay(),date.atTime(0,10)),
+      new PlannedStopPolicy.Moment("id:v",a.returnAt,null));
+    var b=removableBooking();b.id="b2";b.tripRoute=a.tripRoute;b.pickupAt=a.pickupAt;b.returnAt=a.returnAt;
+    var draft=removableBooking();draft.id="b3";draft.tripId="draft";draft.dispatchDraft=true;
+    when(bookings.findByStatusInAndPickupAtLessThanAndReturnAtGreaterThanOrderByPickupAtAscIdAsc(anyList(),eq(date.plusDays(1).atStartOfDay()),eq(date.atStartOfDay()))).thenReturn(List.of(a,b,draft));
+    when(bookings.findProgressMembers(Set.of("trip"))).thenReturn(List.of(a,b,draft));
+    var data=service.progress(date,date,user("d","d@example.com",Role.CAR_DISPATCHER));
+    assertEquals(1,data.trips().size());
+    var t=data.trips().get(0);
+    assertEquals("IN_PROGRESS",t.status());
+    assertEquals(3,t.stops().size());
+    assertEquals(date.atTime(0,10),t.stops().get(1).departureAt());
+    assertEquals(a.pickupAt,t.start());
   }
 }

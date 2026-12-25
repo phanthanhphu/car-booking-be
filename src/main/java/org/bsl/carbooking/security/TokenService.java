@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.*;
@@ -36,13 +37,20 @@ public class TokenService {
             if(production){
                 throw new IllegalStateException("APP_JWT_SECRET is required when using the prod/production Spring profile.");
             }
-            // A secure local-only fallback: no hard-coded or committed shared secret.
-            byte[] generatedKey=new byte[32];
-            new SecureRandom().nextBytes(generatedKey);
-            this.secret=generatedKey;
-            log.warn("APP_JWT_SECRET is not set. Generated a temporary JWT key for local development. "
-                    + "Users will need to log in again after each backend restart. "
-                    + "Configure APP_JWT_SECRET for production or multiple backend instances.");
+            if (environment.getProperty("app.jwt-persist-local-key", Boolean.class, true)) {
+                String path = environment.getProperty("app.jwt-local-key-file", "");
+                Path keyFile = path.isBlank()
+                        ? Path.of(System.getProperty("user.home"), ".car-booking", "jwt-signing.key")
+                        : Path.of(path);
+                this.secret = LocalJwtKeyStore.loadOrCreate(keyFile);
+                log.info("Using persistent local JWT signing key. Existing valid sessions survive backend restarts. "
+                        + "Configure APP_JWT_SECRET for production or multiple backend instances.");
+            } else {
+                byte[] generatedKey = new byte[32];
+                new SecureRandom().nextBytes(generatedKey);
+                this.secret = generatedKey;
+                log.warn("Local JWT persistence is disabled. Users must log in after backend restarts.");
+            }
         }else{
             this.secret=configuredSecret.getBytes(StandardCharsets.UTF_8);
             if(production && this.secret.length<32){

@@ -13,14 +13,21 @@ spring:
       auto-index-creation: false
 
 app:
-  # Optional for local development: TokenService will generate an in-memory 256-bit key.
+  # Local development: persist a random signing key outside the source tree by default.
   # Required when SPRING_PROFILES_ACTIVE=prod or production.
   # For shared/multi-instance deployments, always configure a persistent key.
   jwt-secret: ${APP_JWT_SECRET:}
-  jwt-expiration-minutes: 480
+  jwt-persist-local-key: ${APP_JWT_PERSIST_LOCAL_KEY:true}
+  # Empty uses ~/.car-booking/jwt-signing.key. Mount a persistent directory for containers.
+  jwt-local-key-file: ${APP_JWT_LOCAL_KEY_FILE:}
+  jwt-expiration-minutes: ${APP_JWT_EXPIRATION_MINUTES:480}
   # Required only when the initial admin account does not exist. Never resets existing credentials.
   bootstrap-admin-password: ${APP_BOOTSTRAP_ADMIN_PASSWORD:}
   time-zone: Asia/Ho_Chi_Minh
+  car-booking:
+    # Enable on a MongoDB replica set for atomic multi-request dispatch operations.
+    transactions-enabled: ${CAR_BOOKING_TRANSACTIONS_ENABLED:false}
+    require-transactions: ${CAR_BOOKING_REQUIRE_TRANSACTIONS:false}
 
   # Active Directory / Domain login. Defaults mirror the supplied portal source.
   ldap:

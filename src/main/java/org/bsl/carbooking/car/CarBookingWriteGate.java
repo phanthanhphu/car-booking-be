@@ -53,6 +53,8 @@ public class CarBookingWriteGate {
         long emails=mongo.remove(Query.query(Criteria.where("eventKey").regex("^car:").and("eventType").regex("^CAR_")),MailOutboxMessage.class).getDeletedCount();
         long notifications=mongo.remove(Query.query(Criteria.where("entityType").is("CAR_BOOKING")),AppNotification.class).getDeletedCount();
         long events=mongo.remove(new Query(),CarAuditEvent.class).getDeletedCount();
+        mongo.remove(new Query(),TripTimeline.class);
+        mongo.remove(new Query(),JoinProposal.class);
         long bookings=mongo.remove(new Query(),CarBooking.class).getDeletedCount();
         return new CarBookingService.TestResetResult(bookings,events,notifications,emails);
     }

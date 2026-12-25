@@ -38,7 +38,7 @@ public class RecurringScheduleService {
     private final Clock clock;
     private final CarAuditRepository audit;
     public RecurringScheduleService(RecurringScheduleRepository s,UserRepository u,CarLocationService l,CarBookingService b,VehicleRepository v,DriverRepository d,CarBookingWriteGate g,Clock c,CarBookingRepository bookingRows,CarAuditRepository audit){this.audit=audit;this.bookingRows=bookingRows;schedules=s;users=u;locations=l;bookings=b;vehicles=v;drivers=d;gate=g;clock=c;}
-    private void authorize(User u){if(u==null||!u.isEnabled()||u.getRole()==null||!u.getRole().canManageCars())throw AppException.forbidden("Car Booking Manager or Admin permission required.");}
+    private void authorize(User u){if(u==null||!u.isEnabled()||u.getRole()==null||!u.getRole().canReviewDispatch())throw AppException.forbidden("Car Booking Manager or Admin permission required.");}
     private User requester(String id){return users.findById(id).filter(u->u.isEnabled()&&u.getRole()!=null&&u.getRole()!=Role.VIEWER).orElseThrow(()->AppException.badRequest("INVALID_REQUESTER","Select an active requester account."));}
     private RecurringSchedule get(String id){return schedules.findById(id).orElseThrow(()->AppException.notFound("Schedule not found."));}
     private void requireNotDeleted(RecurringSchedule s){if(s.deletedAt!=null)throw AppException.conflict("SCHEDULE_DELETED","This recurring schedule has been deleted.");}

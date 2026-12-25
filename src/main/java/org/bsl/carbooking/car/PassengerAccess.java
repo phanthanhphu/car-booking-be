@@ -17,10 +17,11 @@ final class PassengerAccess {
     /** Allowlist: no approval metadata, internal notes, passenger emails or other passengers' IDs. */
     static CarBooking trackingView(CarBooking b){
         CarBooking v=new CarBooking();v.id=b.id;v.requesterName=b.requesterName;v.parentRequestId=b.parentRequestId;v.roundTrip=b.roundTrip;v.advanceScheduledReturn=b.advanceScheduledReturn;
-        v.pickupLocation=b.pickupLocation;v.destination=b.destination;v.pickupAt=b.pickupAt;v.returnAt=b.returnAt;v.requestedPickupAt=b.requestedPickupAt;v.requestedReturnAt=b.requestedReturnAt;
+        v.waypoints=b.waypoints;v.tripRoute=Boolean.TRUE.equals(b.dispatchApprovalPending)?null:b.tripRoute;v.pickupLocation=b.pickupLocation;v.destination=b.destination;v.pickupAt=b.pickupAt;v.returnAt=b.returnAt;v.requestedPickupAt=b.requestedPickupAt;v.requestedReturnAt=b.requestedReturnAt;if(!DispatchVisibility.pending(b)){v.pickupAt=PlannedStopPolicy.time(b.plannedStops,new TripRoutePolicy.Stop(b.pickupLocationId,b.pickupLocation).key(),false,b.pickupAt);v.returnAt=PlannedStopPolicy.time(b.plannedStops,new TripRoutePolicy.Stop(b.destinationId,b.destination).key(),true,b.returnAt);}
         v.passengers=b.passengers;v.status=b.status;v.vehicleId=b.vehicleId;v.assignedVehicleName=b.assignedVehicleName;v.assignedVehiclePlate=b.assignedVehiclePlate;v.assignedDriverName=b.assignedDriverName;v.assignedDriverPhone=b.assignedDriverPhone;
         v.proposedPickupAt=b.proposedPickupAt;v.proposedReturnAt=b.proposedReturnAt;v.responseDeadline=b.responseDeadline;v.waitingSince=b.waitingSince;v.preferredReturnAt=b.preferredReturnAt;v.selfReturnAt=b.selfReturnAt;
+        v.dispatchApprovalPending=b.dispatchApprovalPending;if(Boolean.TRUE.equals(b.dispatchApprovalPending)){v.vehicleId=null;v.assignedVehicleName=null;v.assignedVehiclePlate=null;v.assignedDriverName=null;v.assignedDriverPhone=null;}
         v.assignedAt=b.assignedAt;v.startedAt=b.startedAt;v.startedAutomatically=b.startedAutomatically;v.completedAt=b.completedAt;v.cancelledAt=b.cancelledAt;v.createdAt=b.createdAt;v.updatedAt=b.updatedAt;v.adminDeletedAt=b.adminDeletedAt;
-        return v;
+        DispatchVisibility.redact(v,b);return v;
     }
 }

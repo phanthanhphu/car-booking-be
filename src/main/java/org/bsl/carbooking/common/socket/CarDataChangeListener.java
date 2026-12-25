@@ -18,7 +18,7 @@ public class CarDataChangeListener extends AbstractMongoEventListener<Object> {
         if (type == null) return;
         if (CarBooking.class.isAssignableFrom(type) || CarAuditEvent.class.isAssignableFrom(type)) publisher.publish("CAR_BOOKING_CHANGED");
         else if (Vehicle.class.isAssignableFrom(type) || Driver.class.isAssignableFrom(type)) publisher.publish("CAR_RESOURCE_CHANGED");
-        else if (CarLocation.class.isAssignableFrom(type)) publisher.publish("CAR_LOCATION_CHANGED");
+        else if (CarLocation.class.isAssignableFrom(type) || CarLocationSuggestion.class.isAssignableFrom(type)) publisher.publish("CAR_LOCATION_CHANGED");
         else if (RecurringSchedule.class.isAssignableFrom(type)) publisher.publish("CAR_SCHEDULE_CHANGED");
         else if (MailSettings.class.isAssignableFrom(type) || MailSenderIdentity.class.isAssignableFrom(type) || MailTemplateCustomization.class.isAssignableFrom(type)) publisher.publish("MAIL_CONFIG_CHANGED");
         else if (MailOutboxMessage.class.isAssignableFrom(type)) publisher.publish("MAIL_OUTBOX_CHANGED");

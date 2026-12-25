@@ -24,6 +24,8 @@ final class SharedCalendarPolicy {
     return id==null || id.isBlank()?null:UUID.nameUUIDFromBytes(("calendar:"+type+":"+id).getBytes(StandardCharsets.UTF_8)).toString();
   }
   static String displayStatus(CarBooking b,LocalDateTime now){
+    if(DispatchVisibility.draft(b))return "APPROVED";
+    if(b.status==ASSIGNED&&DispatchVisibility.pending(b))return "PENDING_DISPATCH_APPROVAL";
     if(b.status==COMPLETED && Boolean.TRUE.equals(b.roundTrip) && b.parentRequestId==null)return "OUTBOUND_COMPLETED";
     if(b.status==PENDING_ASSIGNMENT && (b.proposedPickupAt!=null || b.proposedReturnAt!=null)){
       boolean expired=b.responseDeadline==null || !b.responseDeadline.isAfter(now) || b.proposedPickupAt==null || !b.proposedPickupAt.isAfter(now);
@@ -32,9 +34,11 @@ final class SharedCalendarPolicy {
     return b.status.name();
   }
   static CarDtos.CalendarEntry entry(CarBooking b,User user,boolean canRead,LocalDateTime now){
+    String display=displayStatus(b,now);
+    b=DispatchVisibility.publicView(b);
     return new CarDtos.CalendarEntry(key("booking",b.id),key("trip",b.tripId),Objects.equals(b.requesterId,user.getId()),
-        canRead && b.vehicleId!=null?b.id:null,canRead?b.requesterName:null,canRead?b.purpose:null,
-        b.passengers,b.pickupLocation,b.destination,b.pickupAt,b.returnAt,b.status,displayStatus(b,now),
-        b.assignedVehiclePlate,b.assignedVehicleName,b.assignedDriverName,b.startedAt,b.completedAt,b.startedAutomatically);
+        canRead && b.vehicleId!=null&&!Boolean.TRUE.equals(b.dispatchApprovalPending)?b.id:null,canRead?b.requesterName:null,canRead?b.purpose:null,
+        b.passengers,b.pickupLocation,b.destination,b.pickupAt,b.returnAt,b.status,display,
+        Boolean.TRUE.equals(b.dispatchApprovalPending)?null:b.assignedVehiclePlate,Boolean.TRUE.equals(b.dispatchApprovalPending)?null:b.assignedVehicleName,Boolean.TRUE.equals(b.dispatchApprovalPending)?null:b.assignedDriverName,b.startedAt,b.completedAt,b.startedAutomatically);
   }
 }

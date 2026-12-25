@@ -123,4 +123,52 @@ class EmployeeDirectoryServiceTest {
         assertFalse(service.changeApproval(new EmployeeDirectoryService.ApprovalChange(List.of(old.email()),false)).get(0).approvalGranted());
         assertThrows(AppException.class,()->service.changeApproval(new EmployeeDirectoryService.ApprovalChange(List.of(old.email()),null)));
     }
+    @Test void departmentManagerAutomaticallyAppearsInApproversAndManagerSearchWithoutDirectoryRecord(){
+        User manager=account("new.manager@youngonevn.com");manager.setRole(Role.ROOM_MANAGER);manager.setFullName("New Manager");manager.setDepartment("IT");
+        User actor=account("requester@youngonevn.com");
+        when(users.findByRoleAndEnabledTrue(Role.ROOM_MANAGER)).thenReturn(List.of(manager));
+        when(users.findByEmailIgnoreCase(manager.getEmail())).thenReturn(Optional.of(manager));
+        when(repo.findById(manager.getEmail())).thenReturn(Optional.empty());
+        when(repo.findAllById(any())).thenReturn(List.of());
+        when(mongo.find(any(Query.class),eq(Employee.class))).thenReturn(List.of());
+        service.mapAccountProfile(manager);assertTrue(manager.isRequestApprover());
+        assertEquals(List.of(manager.getEmail()),service.approvers().stream().map(Employee::email).toList());
+        assertEquals(List.of(manager.getEmail()),service.search("new manager",actor).stream().map(Employee::email).toList());
+        assertTrue(service.search("",manager).isEmpty());assertTrue(service.isSelectableApprover(manager.getEmail()));
+        assertDoesNotThrow(()->service.requireManager(manager.getEmail(),actor));
+        assertThrows(AppException.class,()->service.requireManager(manager.getEmail(),manager));
+        verify(repo,never()).save(any());
+        manager.setRole(Role.USER);when(users.findByRoleAndEnabledTrue(Role.ROOM_MANAGER)).thenReturn(List.of());
+        service.mapAccountProfile(manager);assertFalse(manager.isRequestApprover());assertFalse(service.isSelectableApprover(manager.getEmail()));assertTrue(service.approvers().isEmpty());
+    }
+    @Test void departmentManagerRespectsExplicitRevocationAndResignation(){
+        User manager=account("m@youngonevn.com");manager.setRole(Role.ROOM_MANAGER);
+        Employee e=new Employee(manager.getEmail(),"M","Manager","BSL","IT");
+        when(repo.findById(e.email())).thenReturn(Optional.of(e));assertTrue(service.canApprove(manager));
+        when(repo.findById(e.email())).thenReturn(Optional.of(e.withOverride("DENY")));assertFalse(service.canApprove(manager));
+        when(repo.findById(e.email())).thenReturn(Optional.of(e.withOverride("ALLOW").withResigned(true)));assertFalse(service.canApprove(manager));
+        when(repo.findById(e.email())).thenReturn(Optional.of(e));manager.setEnabled(false);assertFalse(service.canApprove(manager));
+    }
+    @Test void newCorporateAccountCreatesEmployeeWithoutGrantingApproval(){
+        User u=account(" NEW@YOUNGONEVN.COM ");u.setFullName("New Employee");u.setDepartment("IT");
+        service.registerNewAccount(u);
+        verify(repo).insert(new Employee("new@youngonevn.com","New Employee","","","IT"));
+        verify(repo,never()).save(any(Employee.class));
+    }
+    @Test void existingEmployeeRecordIsNeverOverwritten(){
+        User u=account("existing@youngonevn.com");u.setFullName("New name");
+        when(repo.existsById(u.getEmail())).thenReturn(true);
+        service.registerNewAccount(u);
+        verify(repo,never()).insert(any(Employee.class));verify(repo,never()).save(any(Employee.class));
+    }
+    @Test void nonCorporateAccountIsNotInsertedIntoEmployeeDirectory(){
+        User u=account("external@example.com");u.setFullName("External");
+        service.registerNewAccount(u);verifyNoInteractions(repo);
+    }
+    @Test void concurrentEmployeeInsertDoesNotOverwriteExistingRow(){
+        User u=account("new@youngonevn.com");u.setFullName("New Employee");
+        when(repo.existsById(u.getEmail())).thenReturn(false,true);
+        when(repo.insert(any(Employee.class))).thenThrow(new org.springframework.dao.DuplicateKeyException("race"));
+        assertDoesNotThrow(()->service.registerNewAccount(u));verify(repo,never()).save(any(Employee.class));
+    }
 }

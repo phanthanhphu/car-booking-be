@@ -3,6 +3,9 @@ package org.bsl.carbooking.car;
 import org.bsl.carbooking.exception.AppException;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.IIOImage;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -43,12 +46,31 @@ final class VehiclePhotoValidator {
                     BufferedImage rgb=new BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);
                     var graphics=rgb.createGraphics();
                     try { graphics.drawImage(image,0,0,null); } finally { graphics.dispose(); }
-                    ByteArrayOutputStream out=new ByteArrayOutputStream();
-                    if(!ImageIO.write(rgb,"jpg",out) || out.size()>MAX_BYTES) throw invalid();
-                    return Base64.getEncoder().encodeToString(out.toByteArray());
+                    return encodeBoundedJpeg(rgb);
                 } finally {reader.dispose();}
             }
         } catch (IOException | IllegalArgumentException e) {throw invalid();}
+    }
+    // Re-encode without supplied metadata, starting at high quality and enforcing the same byte limit.
+    private static String encodeBoundedJpeg(BufferedImage rgb) throws IOException {
+        var writers=ImageIO.getImageWritersByFormatName("jpeg");
+        if(!writers.hasNext()) throw invalid();
+        var writer=writers.next();
+        try {
+            for(float quality : new float[]{0.95f,0.92f,0.90f,0.85f,0.80f,0.75f,0.65f,0.55f,0.40f,0.30f,0.20f,0.10f}) {
+                ByteArrayOutputStream out=new ByteArrayOutputStream();
+                try(var stream=new MemoryCacheImageOutputStream(out)) {
+                    writer.setOutput(stream);
+                    ImageWriteParam param=writer.getDefaultWriteParam();
+                    param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                    param.setCompressionQuality(quality);
+                    writer.write(null,new IIOImage(rgb,null,null),param);
+                    stream.flush();
+                } finally { writer.reset(); }
+                if(out.size()<=MAX_BYTES) return Base64.getEncoder().encodeToString(out.toByteArray());
+            }
+            throw invalid();
+        } finally { writer.dispose(); }
     }
     private static AppException invalid(){return AppException.badRequest("INVALID_VEHICLE_PHOTO","Upload a valid JPEG vehicle photo (up to 300 KB after resizing).");}
 }

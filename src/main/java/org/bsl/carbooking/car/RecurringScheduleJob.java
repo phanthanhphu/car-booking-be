@@ -9,5 +9,5 @@ public class RecurringScheduleJob {
     private final RecurringScheduleService service;
     public RecurringScheduleJob(RecurringScheduleService s){service=s;}
     @Scheduled(fixedDelayString="${app.car-booking.schedule-interval-ms:60000}",initialDelay=10000)
-    public void generate(){for(String id:service.activeIds())try{service.generate(id);}catch(RuntimeException e){log.warn("Recurring schedule {} could not generate; will retry",id,e);}}
+    public void generate(){for(String id:service.activeIds())try{org.bsl.carbooking.audit.AuditOperation.run("generateSchedule","car_recurring_schedules",()->service.generate(id));}catch(RuntimeException e){log.warn("Recurring schedule {} could not generate; will retry",id,e);}}
 }

@@ -107,4 +107,26 @@ class DomainAutoProvisionTest {
         verify(users,never()).save(any(User.class));
     }
 
+    @Test void firstDomainLoginRegistersEmployee(){
+        UserRepository users=mock(UserRepository.class);
+        when(users.save(any(User.class))).thenAnswer(i->i.getArgument(0));
+        UserService service=service(users);
+        var directory=mock(org.bsl.carbooking.employee.EmployeeDirectoryService.class);
+        service.configureEmployeeDirectory(directory);
+        var ad=new ActiveDirectoryService.DirectoryUser("new.staff","new.staff@youngonevn.com","new.staff@youngonevn.com","New Staff");
+        User user=service.resolveOrProvisionDomainUser(ad,"new.staff@youngonevn.com");
+        verify(directory).registerNewAccount(user);
+    }
+    @Test void adminCreateRegistersEmployeeBeforeMappingResponse(){
+        UserRepository users=mock(UserRepository.class);
+        when(users.save(any(User.class))).thenAnswer(i->{User u=i.getArgument(0);u.setId("new-id");return u;});
+        UserService service=service(users);
+        var directory=mock(org.bsl.carbooking.employee.EmployeeDirectoryService.class);
+        service.configureEmployeeDirectory(directory);
+        User actor=new User();actor.setId("admin");actor.setFullName("Admin");actor.setRole(Role.ADMIN);
+        service.create(new org.bsl.carbooking.dto.Dtos.CreateUserRequest("newstaff","newstaff@youngonevn.com","New Staff","IT","Password@1234",Role.ROOM_MANAGER,true),actor);
+        var order=inOrder(directory);
+        order.verify(directory).registerNewAccount(any(User.class));
+        order.verify(directory).mapAccountProfile(any(User.class));
+    }
 }

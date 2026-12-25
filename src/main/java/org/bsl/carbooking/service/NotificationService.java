@@ -62,10 +62,17 @@ public class NotificationService {
 
     // Fleet events only. Do not send user-management notifications to dispatchers.
     public void notifyCarManagersExcept(String excludeUserId, NotificationType type, String title, String message, String entityType, String entityId, String actionPath){
-        List<User> recipients=users.findByRoleInAndEnabledTrue(List.of(Role.ADMIN,Role.CAR_MANAGER)).stream()
+        List<User> recipients=users.findByRoleInAndEnabledTrue(List.of(Role.ADMIN,Role.CAR_MANAGER,Role.CAR_DISPATCHER)).stream()
                 .filter(u->!Objects.equals(u.getId(),excludeUserId)).toList();
         recipients.forEach(u->save(u.getId(),type,title,message,entityType,entityId,actionPath));
         if(!recipients.isEmpty()) socket.publish("NOTIFICATION_CHANGED");
+    }
+
+    public void notifyDispatchReviewers(String submitterId,String requesterId,NotificationType type,String title,String message,String entityType,String entityId,String actionPath){
+        List<User> recipients=users.findByRoleInAndEnabledTrue(List.of(Role.ADMIN,Role.CAR_MANAGER)).stream()
+            .filter(u->!Objects.equals(u.getId(),submitterId)&&!Objects.equals(u.getId(),requesterId)).toList();
+        recipients.forEach(u->save(u.getId(),type,title,message,entityType,entityId,actionPath));
+        if(!recipients.isEmpty())socket.publish("NOTIFICATION_CHANGED");
     }
 
     public void notifyBookingManagersExcept(String excludeUserId, NotificationType type, String title, String message, String entityType, String entityId, String actionPath){

@@ -9,6 +9,7 @@ import org.bsl.carbooking.model.User;
 import org.bsl.carbooking.model.Role;
 import org.bsl.carbooking.repository.UserRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -33,10 +34,31 @@ public class EmployeeDirectoryService {
     private static String field(String s){String v=s==null?"":s.trim();if(v.length()>250)throw AppException.badRequest("EMPLOYEE_FIELD_TOO_LONG","Employee field exceeds 250 characters.");return v;}
     private static Employee validate(Input i){if(i==null)throw AppException.badRequest("EMPLOYEE_INVALID","Employee information is required.");String email=normalize(i.email());String name=field(i.fullName());if(name.isEmpty()||email.length()>254||email.indexOf('@')>64||!email.matches("[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@youngonevn\\.com"))throw AppException.badRequest("EMPLOYEE_INVALID","Name and valid @youngonevn.com email are required.");return new Employee(email,name,field(i.designation()),field(i.company()),field(i.department())).withEmployeeId(i.employeeId()==null?null:field(i.employeeId()));}
     public List<Employee> list(){return repo.findAll(Sort.by("fullName","email")).stream().filter(Employee::active).toList();}
-    public List<Employee> approvers(){return list().stream().filter(Employee::approvalGranted).toList();}
+    public List<Employee> approvers(){
+        Map<String,Employee> result=new LinkedHashMap<>();
+        list().stream().filter(Employee::approvalGranted).forEach(e->result.put(e.email(),e));
+        automaticManagers().forEach(e->result.put(e.email(),e));
+        return result.values().stream().sorted(Comparator.comparing(Employee::fullName,Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)).thenComparing(Employee::email)).toList();
+    }
+    // A Department Manager role is an approval grant, unless HR marks the person resigned
+    // or an administrator explicitly revoked request approval. Never persist a synthetic HR row.
+    private List<Employee> automaticManagers(){
+        List<User> managers=users.findByRoleAndEnabledTrue(Role.ROOM_MANAGER);
+        Set<String> emails=new LinkedHashSet<>();
+        for(User u:managers)if(!normalize(u.getEmail()).isEmpty())emails.add(normalize(u.getEmail()));
+        Map<String,Employee> directory=new HashMap<>();
+        if(!emails.isEmpty())repo.findAllById(emails).forEach(e->directory.put(e.email(),e));
+        List<Employee> result=new ArrayList<>();
+        for(User u:managers){String email=normalize(u.getEmail());Employee e=directory.get(email);
+            if(email.isEmpty()||!approvalAllowed(u,e))continue;
+            result.add(e==null?new Employee(email,u.getFullName(),"Department Manager","",u.getDepartment()).withOverride("ALLOW"):e.withOverride("ALLOW"));
+        }
+        return result;
+    }
     private boolean accountEligible(User user){return user!=null&&user.isEnabled()&&user.getRole()!=null&&user.getRole()!=Role.VIEWER;}
     private boolean hasEligibleAccount(String email){return users.findByEmailIgnoreCase(email).map(this::accountEligible).orElse(false);}
-    public boolean canApprove(User user){if(!accountEligible(user))return false;Employee e=lookup(user.getEmail());return e!=null&&e.approvalGranted();}
+    private boolean approvalAllowed(User user,Employee e){return RequestApprovalPolicy.allowed(user,e);}
+    public boolean canApprove(User user){return accountEligible(user)&&approvalAllowed(user,lookup(user.getEmail()));}
     public record ApprovalChange(List<String> emails,Boolean granted) {}
     public synchronized List<Employee> changeApproval(ApprovalChange input){
         if(input==null||input.granted()==null||input.emails()==null||input.emails().isEmpty()||input.emails().size()>2000)throw AppException.badRequest("APPROVER_SELECTION_INVALID","Select 1 to 2000 employees.");
@@ -49,18 +71,34 @@ public class EmployeeDirectoryService {
         List<Employee> changed=ids.stream().map(id->found.get(id).withOverride(input.granted()?"ALLOW":"DENY")).toList();
         List<Employee> saved=repo.saveAll(changed);socket.publish("USER_CHANGED");return saved;
     }
+    /** Insert a minimal directory profile for a newly provisioned corporate account only.
+     * Existing HR records (including resigned records and explicit approval overrides)
+     * are authoritative. Never overwrite them, even if another writer inserts concurrently.
+     */
+    public void registerNewAccount(User user){
+        if(user==null)return;
+        String email=normalize(user.getEmail());
+        if(email.length()>254||email.indexOf('@')>64||!email.matches("[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@youngonevn\\.com"))return;
+        if(repo.existsById(email))return;
+        Employee employee=new Employee(email,field(user.getFullName()),"","",field(user.getDepartment()));
+        if(employee.fullName().isEmpty())return;
+        try{repo.insert(employee);}catch(DuplicateKeyException ex){
+            // A concurrent import or create may already have inserted this email.
+            if(!repo.existsById(email))throw ex;
+        }
+    }
     public Employee lookup(String email){String id=normalize(email);return id.isEmpty()?null:repo.findById(id).orElse(null);}
     public void mapProfile(User user,String verifiedEmail){if(user==null)return;Employee e=lookup(verifiedEmail);if(e!=null&&e.active()){user.setFullName(e.fullName());user.setDepartment(e.department());}}
     // Map profile fields only, never email identity, password, enabled state or role.
-    public void mapAccountProfile(User u){if(u==null)return;Employee e=lookup(u.getEmail());if(e!=null&&e.active()){u.setFullName(e.fullName());u.setDepartment(e.department());}u.setRequestApprover(accountEligible(u)&&e!=null&&e.approvalGranted());}
+    public void mapAccountProfile(User u){if(u==null)return;Employee e=lookup(u.getEmail());if(e!=null&&e.active()){u.setFullName(e.fullName());u.setDepartment(e.department());}u.setRequestApprover(approvalAllowed(u,e));}
     public void mapAccountProfiles(List<User> records){
         Set<String> emails=new HashSet<>();for(User u:records)if(!normalize(u.getEmail()).isEmpty())emails.add(normalize(u.getEmail()));
         Map<String,Employee> found=new HashMap<>();if(!emails.isEmpty())repo.findAllById(emails).forEach(e->found.put(e.email(),e));
-        for(User u:records){Employee e=found.get(normalize(u.getEmail()));if(e!=null&&e.active()){u.setFullName(e.fullName());u.setDepartment(e.department());}u.setRequestApprover(accountEligible(u)&&e!=null&&e.approvalGranted());}
+        for(User u:records){Employee e=found.get(normalize(u.getEmail()));if(e!=null&&e.active()){u.setFullName(e.fullName());u.setDepartment(e.department());}u.setRequestApprover(approvalAllowed(u,e));}
     }
     private boolean eligible(Employee e){return e.approvalGranted()&&hasEligibleAccount(e.email());}
-    public boolean isSelectableApprover(String email){Employee e=lookup(email);return e!=null&&eligible(e);}
-    public void requireManager(String email,User actor){Employee e=lookup(email);if(e==null||!eligible(e))throw AppException.badRequest("DIRECTORY_MANAGER_REQUIRED","This person is not currently on the approver list. Please contact Admin for assistance.");if(normalize(actor.getEmail()).equals(e.email()))throw AppException.badRequest("SELF_APPROVAL","Requester cannot approve their own request.");}
+    public boolean isSelectableApprover(String email){String id=normalize(email);return !id.isEmpty()&&users.findByEmailIgnoreCase(id).map(this::canApprove).orElse(false);}
+    public void requireManager(String email,User actor){if(!isSelectableApprover(email))throw AppException.badRequest("DIRECTORY_MANAGER_REQUIRED","This person is not currently on the approver list. Please contact Admin for assistance.");if(normalize(actor.getEmail()).equals(normalize(email)))throw AppException.badRequest("SELF_APPROVAL","Requester cannot approve their own request.");}
     public List<Employee> search(String query,User actor){
         String q=normalize(query);if(q.length()>150)return List.of();
         List<Criteria> conditions=new ArrayList<>();
@@ -72,7 +110,10 @@ public class EmployeeDirectoryService {
             conditions.add(new Criteria().orOperator(Criteria.where("_id").regex(p),Criteria.where("fullName").regex(p),Criteria.where("department").regex(p)));
         }
         Query filter=new Query(new Criteria().andOperator(conditions.toArray(new Criteria[0]))).with(Sort.by("fullName","email"));
-        return mongo.find(filter,Employee.class).stream().filter(this::eligible).toList();
+        Map<String,Employee> result=new LinkedHashMap<>();
+        mongo.find(filter,Employee.class).stream().filter(this::eligible).forEach(e->result.put(e.email(),e));
+        for(Employee e:automaticManagers())if(!normalize(actor.getEmail()).equals(e.email())&&(q.isEmpty()||normalize(e.email()).contains(q)||normalize(e.fullName()).contains(q)||normalize(e.department()).contains(q)))result.putIfAbsent(e.email(),e);
+        return new ArrayList<>(result.values());
     }
     public synchronized Employee create(Input input){Employee e=validate(input);if(repo.existsById(e.email()))throw AppException.conflict("EMPLOYEE_EXISTS","Employee email already exists.");Employee saved=repo.insert(e);socket.publish("USER_CHANGED");return saved;}
     public synchronized Employee update(String email,Input input){String id=normalize(email);if(!repo.existsById(id))throw AppException.notFound("Employee not found.");Employee e=validate(input);if(!id.equals(e.email()))throw AppException.badRequest("EMPLOYEE_EMAIL_IMMUTABLE","Email is the employee key. Add a new record to change it.");Employee previous=lookup(id);if(previous==null||!previous.active())throw AppException.notFound("Employee not found.");Employee saved=repo.save(e.withOverride(previous.approvalOverride()).withEmployeeId(input.employeeId()==null?previous.employeeId():e.employeeId()));socket.publish("USER_CHANGED");return saved;}
