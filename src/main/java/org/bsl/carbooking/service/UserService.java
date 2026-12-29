@@ -145,6 +145,7 @@ public class UserService {
         u.setRole(req.role());
         u.setEnabled(req.enabled()==null || req.enabled());
         u.setCanViewAllDashboard(Boolean.TRUE.equals(req.canViewAllDashboard()));
+        u.setCanManageSchedules(Boolean.TRUE.equals(req.canManageSchedules()));
         User persisted=repo.save(u);
         if(employeeDirectory!=null){
             employeeDirectory.registerNewAccount(persisted);
@@ -178,6 +179,7 @@ public class UserService {
         u.setRole(req.role());
         u.setEnabled(req.enabled());
         if(req.canViewAllDashboard()!=null) u.setCanViewAllDashboard(req.canViewAllDashboard());
+        if(req.canManageSchedules()!=null) u.setCanManageSchedules(req.canManageSchedules());
         if(authChanged) u.setAuthVersion(u.getAuthVersion()+1);
         User persisted=repo.save(u);
         if(employeeDirectory!=null)employeeDirectory.mapAccountProfile(persisted);

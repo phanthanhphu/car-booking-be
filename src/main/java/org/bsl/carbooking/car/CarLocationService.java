@@ -14,7 +14,7 @@ public class CarLocationService {
   private void admin(User u){if(u==null || !u.isEnabled() || u.getRole()==null || !u.getRole().canManageCars())throw AppException.forbidden("Car Booking Manager or Admin permission required.");}
   private static LocationDirectoryOrder.Entry entry(CarLocation x){return new LocationDirectoryOrder.Entry(x.id,x.name,x.sortOrder);}
   private List<CarLocation> orderedLocations(){return new ArrayList<>(locations.findAll().stream().sorted(Comparator.comparing(CarLocationService::entry,LocationDirectoryOrder.ORDER)).toList());}
-  public synchronized List<CarLocation> list(boolean all,User u){if(all)admin(u);return orderedLocations().stream().filter(x->all||x.active).toList();}
+  public synchronized List<CarLocation> list(boolean all,User u){if(all&&!(u!=null&&u.isEnabled()&&u.isCanManageSchedules()))admin(u);return orderedLocations().stream().filter(x->all||x.active).toList();}
   private CarLocation get(String id){return locations.findById(id).orElseThrow(()->AppException.notFound("Location not found."));}
   private String clean(String s){return s==null?"":s.trim().replaceAll("\\s+"," ");}
   private CarLocation persist(CarLocation x){

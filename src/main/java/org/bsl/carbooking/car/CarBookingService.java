@@ -2455,13 +2455,13 @@ public class CarBookingService {
     if(booking.vehicleId==null || (DispatchVisibility.pending(booking)&&(!canManageCars(actor)||Objects.equals(booking.requesterId,actor.getId()))))return new VehiclePhoto(null);
     return new VehiclePhoto(vehicles.findById(booking.vehicleId).map(v->v.photoBase64).orElse(null));
   }
-  public List<Vehicle> listVehicles(User actor){requireCarManager(actor);return vehicles.findAll().stream().sorted(Comparator.comparing(v->v.plateNumber)).toList();}
+  public List<Vehicle> listVehicles(User actor){if(!(actor!=null&&actor.isEnabled()&&actor.isCanManageSchedules()))requireCarManager(actor);return vehicles.findAll().stream().sorted(Comparator.comparing(v->v.plateNumber)).toList();}
   public record DriverPhoto(String base64) {}
   public DriverPhoto driverPhoto(String id,User actor){
     requireCarManager(actor);
     return new DriverPhoto(drivers.findById(id).orElseThrow(()->AppException.notFound("Driver not found.")).photoBase64);
   }
-  public List<Driver> listDrivers(User actor){requireCarManager(actor);return drivers.findAll().stream().sorted(Comparator.comparing(d->d.fullName)).toList();}
+  public List<Driver> listDrivers(User actor){if(!(actor!=null&&actor.isEnabled()&&actor.isCanManageSchedules()))requireCarManager(actor);return drivers.findAll().stream().sorted(Comparator.comparing(d->d.fullName)).toList();}
   public synchronized Vehicle saveVehicle(String id,VehicleRequest req,User actor){
     return write(()->{
     requireCarManager(actor);Vehicle v=id==null?new Vehicle():vehicles.findById(id).orElseThrow(()->AppException.notFound("Vehicle not found."));
