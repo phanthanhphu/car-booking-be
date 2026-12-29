@@ -466,7 +466,9 @@ public class CarBookingService {
       if(policy.managerEmailRequired()){
         String authorizedBy=s.approvedById!=null?s.approvedById:s.createdById;
         approver=users.findById(authorizedBy).orElseThrow(()->AppException.forbidden("Schedule creator unavailable. Ask a fleet manager to edit the schedule."));
-        requireDispatchManager(approver);if(Objects.equals(approver.getId(),owner.getId()))throw AppException.forbidden("You cannot pre-approve your own schedule.");
+        if(!approver.isEnabled()||approver.getRole()==null||!(approver.getRole()==Role.ADMIN||approver.getRole().canReviewDispatch()||approver.isCanManageSchedules()))
+          throw AppException.forbidden("Schedule management permission required.");
+        if(Objects.equals(approver.getId(),owner.getId()))throw AppException.forbidden("You cannot pre-approve your own schedule.");
       }
       LocalDateTime start=date.atTime(s.departureTime);
       CreateRequest req=locations.resolveRequest(new LocationBookingRequest(start,start.plusMinutes(s.durationMinutes),s.pickupLocationId,s.destinationId,s.purpose,null,s.passengers,s.roundTrip,null));
