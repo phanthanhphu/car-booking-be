@@ -21,6 +21,7 @@ public class AllowancePolicyService {
       @Min(0) long zone1Rate,
       @Min(0) long zone2Rate,
       @Min(0) long zone3Rate,
+      List<AllowancePolicy.ZoneRate> zoneRates,
       List<AllowancePolicy.ProvinceZone> provinces,
       Boolean autoClosePrevious) {}
 
@@ -72,13 +73,28 @@ public class AllowancePolicyService {
     seed.zone1Rate = 60000L;
     seed.zone2Rate = 65000L;
     seed.zone3Rate = 80000L;
+    seed.zoneRates = List.of(
+        new AllowancePolicy.ZoneRate(1, 60000L),
+        new AllowancePolicy.ZoneRate(2, 65000L),
+        new AllowancePolicy.ZoneRate(3, 80000L));
     seed.provinces = defaultProvinces();
     return List.of(policies.save(seed));
+  }
+
+  private static AllowancePolicy withNormalizedZoneRates(AllowancePolicy p) {
+    if (p.zoneRates == null || p.zoneRates.isEmpty()) {
+      p.zoneRates = List.of(
+          new AllowancePolicy.ZoneRate(1, p.zone1Rate),
+          new AllowancePolicy.ZoneRate(2, p.zone2Rate),
+          new AllowancePolicy.ZoneRate(3, p.zone3Rate));
+    }
+    return p;
   }
 
   public List<AllowancePolicy> list(User actor) {
     requireManager(actor);
     return ensureSeeded().stream()
+        .map(AllowancePolicyService::withNormalizedZoneRates)
         .sorted(Comparator.comparing((AllowancePolicy p) -> p.effectiveFrom, Comparator.nullsLast(Comparator.reverseOrder())))
         .toList();
   }
@@ -89,7 +105,41 @@ public class AllowancePolicyService {
     return !fromA.isAfter(endB) && !fromB.isAfter(endA);
   }
 
-  private static List<AllowancePolicy.ProvinceZone> normalizeProvinces(List<AllowancePolicy.ProvinceZone> input) {
+  private static List<AllowancePolicy.ZoneRate> normalizeZoneRates(PolicyRequest req) {
+    List<AllowancePolicy.ZoneRate> raw = req.zoneRates();
+    if (raw == null || raw.isEmpty()) {
+      if (req.zone1Rate() < 0 || req.zone2Rate() < 0 || req.zone3Rate() < 0) {
+        throw AppException.badRequest("INVALID_RATE", "Zone rates cannot be negative.");
+      }
+      return List.of(
+          new AllowancePolicy.ZoneRate(1, req.zone1Rate()),
+          new AllowancePolicy.ZoneRate(2, req.zone2Rate()),
+          new AllowancePolicy.ZoneRate(3, req.zone3Rate()));
+    }
+    List<AllowancePolicy.ZoneRate> out = new ArrayList<>();
+    Set<Integer> seen = new HashSet<>();
+    for (AllowancePolicy.ZoneRate row : raw) {
+      if (row == null) continue;
+      if (row.zone() < 1 || row.zone() > 20) {
+        throw AppException.badRequest("INVALID_ZONE", "Zone number must be between 1 and 20.");
+      }
+      if (row.rate() < 0) {
+        throw AppException.badRequest("INVALID_RATE", "Zone rates cannot be negative.");
+      }
+      if (!seen.add(row.zone())) {
+        throw AppException.badRequest("DUPLICATE_ZONE", "Duplicate zone: Zone " + row.zone());
+      }
+      out.add(new AllowancePolicy.ZoneRate(row.zone(), row.rate()));
+    }
+    if (out.isEmpty()) {
+      throw AppException.badRequest("INVALID_ZONE", "At least one zone rate is required.");
+    }
+    out.sort(Comparator.comparingInt(AllowancePolicy.ZoneRate::zone));
+    return out;
+  }
+
+  private static List<AllowancePolicy.ProvinceZone> normalizeProvinces(
+      List<AllowancePolicy.ProvinceZone> input, Set<Integer> allowedZones) {
     if (input == null || input.isEmpty()) {
       throw AppException.badRequest("INVALID_PROVINCES", "At least one province mapping is required.");
     }
@@ -101,8 +151,8 @@ public class AllowancePolicyService {
       if (prov.isEmpty() || prov.length() > 80) {
         throw AppException.badRequest("INVALID_PROVINCE", "Province name must be 1 to 80 characters.");
       }
-      if (row.zone() < 0 || row.zone() > 3) {
-        throw AppException.badRequest("INVALID_ZONE", "Zone must be between 0 and 3.");
+      if (row.zone() != 0 && !allowedZones.contains(row.zone())) {
+        throw AppException.badRequest("INVALID_ZONE", "Zone " + row.zone() + " is not configured in this policy.");
       }
       String key = prov.toLowerCase(Locale.ROOT);
       if (!seen.add(key)) {
@@ -133,10 +183,14 @@ public class AllowancePolicyService {
         if (req.blockHours() < 1 || req.blockHours() > 24) {
           throw AppException.badRequest("INVALID_BLOCK_HOURS", "Block hours must be between 1 and 24.");
         }
-        if (req.zone1Rate() < 0 || req.zone2Rate() < 0 || req.zone3Rate() < 0) {
-          throw AppException.badRequest("INVALID_RATE", "Zone rates cannot be negative.");
+        List<AllowancePolicy.ZoneRate> zoneRates = normalizeZoneRates(req);
+        Set<Integer> allowedZones = new HashSet<>();
+        Map<Integer, Long> rateByZone = new HashMap<>();
+        for (AllowancePolicy.ZoneRate zr : zoneRates) {
+          allowedZones.add(zr.zone());
+          rateByZone.put(zr.zone(), zr.rate());
         }
-        List<AllowancePolicy.ProvinceZone> provs = normalizeProvinces(req.provinces());
+        List<AllowancePolicy.ProvinceZone> provs = normalizeProvinces(req.provinces(), allowedZones);
         List<AllowancePolicy> existing = ensureSeeded();
         AllowancePolicy target = id == null
             ? new AllowancePolicy()
@@ -168,9 +222,10 @@ public class AllowancePolicyService {
         target.effectiveFrom = req.effectiveFrom();
         target.effectiveTo = req.effectiveTo();
         target.blockHours = req.blockHours();
-        target.zone1Rate = req.zone1Rate();
-        target.zone2Rate = req.zone2Rate();
-        target.zone3Rate = req.zone3Rate();
+        target.zone1Rate = rateByZone.getOrDefault(1, 0L);
+        target.zone2Rate = rateByZone.getOrDefault(2, 0L);
+        target.zone3Rate = rateByZone.getOrDefault(3, 0L);
+        target.zoneRates = zoneRates;
         target.provinces = provs;
         target.updatedBy = actor.getFullName();
         return policies.save(target);

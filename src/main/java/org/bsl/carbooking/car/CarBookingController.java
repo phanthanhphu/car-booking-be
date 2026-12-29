@@ -21,6 +21,7 @@ public class CarBookingController {
   public record ReassignApproverRequest(String email,Long version) {}
   @PatchMapping("/{id}/reassign-approver") public CarBooking reassignApprover(@PathVariable("id") String id,@RequestBody ReassignApproverRequest req){return service.reassignApprover(id,req.email(),req.version(),auth.current());}
   @GetMapping("/admin") public List<CarBooking> admin(){return service.adminList(auth.current());}
+  @GetMapping("/dashboard") public List<CarBooking> dashboard(){return service.dashboardList(auth.current());}
   public record TestResetRequest(String confirmation) {}
   @PostMapping("/admin/test-reset") public CarBookingService.TestResetResult resetTestData(@RequestBody TestResetRequest r){return service.clearTestBookingData(r.confirmation(),auth.current());}
   @GetMapping("/admin/progress")

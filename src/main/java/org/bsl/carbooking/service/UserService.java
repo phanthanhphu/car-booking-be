@@ -144,6 +144,7 @@ public class UserService {
         u.setReportingManagerId(reportingManager(req.reportingManagerId(),null));
         u.setRole(req.role());
         u.setEnabled(req.enabled()==null || req.enabled());
+        u.setCanViewAllDashboard(Boolean.TRUE.equals(req.canViewAllDashboard()));
         User persisted=repo.save(u);
         if(employeeDirectory!=null){
             employeeDirectory.registerNewAccount(persisted);
@@ -176,6 +177,7 @@ public class UserService {
         boolean authChanged=u.getRole()!=req.role() || u.isEnabled()!=req.enabled();
         u.setRole(req.role());
         u.setEnabled(req.enabled());
+        if(req.canViewAllDashboard()!=null) u.setCanViewAllDashboard(req.canViewAllDashboard());
         if(authChanged) u.setAuthVersion(u.getAuthVersion()+1);
         User persisted=repo.save(u);
         if(employeeDirectory!=null)employeeDirectory.mapAccountProfile(persisted);

@@ -19,9 +19,10 @@ public final class Dtos {
     public record DomainUserResponse(String username, String userPrincipalName, String email, String displayName) {}
     public record LoginResponse(String token, UserResponse user, String authenticationType, DomainUserResponse domainUser) {}
     public record UserResponse(String id, String username, String email, String fullName, String department,
-                               String domainAccount, AccountSource accountSource, Role role, boolean enabled, String reportingManagerId, boolean requestApprover) {
-        public UserResponse(String id,String username,String email,String fullName,String department,String domainAccount,AccountSource accountSource,Role role,boolean enabled,String reportingManagerId){this(id,username,email,fullName,department,domainAccount,accountSource,role,enabled,reportingManagerId,false);}
-        public UserResponse(String id,String username,String email,String fullName,String department,String domainAccount,AccountSource accountSource,Role role,boolean enabled){this(id,username,email,fullName,department,domainAccount,accountSource,role,enabled,null);}
+                               String domainAccount, AccountSource accountSource, Role role, boolean enabled, String reportingManagerId, boolean requestApprover, boolean canViewAllDashboard) {
+        public UserResponse(String id,String username,String email,String fullName,String department,String domainAccount,AccountSource accountSource,Role role,boolean enabled,String reportingManagerId,boolean requestApprover){this(id,username,email,fullName,department,domainAccount,accountSource,role,enabled,reportingManagerId,requestApprover,false);}
+        public UserResponse(String id,String username,String email,String fullName,String department,String domainAccount,AccountSource accountSource,Role role,boolean enabled,String reportingManagerId){this(id,username,email,fullName,department,domainAccount,accountSource,role,enabled,reportingManagerId,false,false);}
+        public UserResponse(String id,String username,String email,String fullName,String department,String domainAccount,AccountSource accountSource,Role role,boolean enabled){this(id,username,email,fullName,department,domainAccount,accountSource,role,enabled,null,false,false);}
     }
     public record CreateUserRequest(
             @NotBlank @Size(min=3,max=60) String username,
@@ -30,8 +31,9 @@ public final class Dtos {
             @NotBlank @Size(min=1,max=120) String department,
             @NotBlank @Size(min=12,max=100) @Pattern(regexp="^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[@#$%&*!?])\\S+$", message="Password must include uppercase, lowercase, number and special character (@#$%&*!?)") String password,
             @NotNull Role role,
-            Boolean enabled, String reportingManagerId) {
-        public CreateUserRequest(String username,String email,String fullName,String department,String password,Role role,Boolean enabled){this(username,email,fullName,department,password,role,enabled,null);}
+            Boolean enabled, String reportingManagerId, Boolean canViewAllDashboard) {
+        public CreateUserRequest(String username,String email,String fullName,String department,String password,Role role,Boolean enabled,String reportingManagerId){this(username,email,fullName,department,password,role,enabled,reportingManagerId,null);}
+        public CreateUserRequest(String username,String email,String fullName,String department,String password,Role role,Boolean enabled){this(username,email,fullName,department,password,role,enabled,null,null);}
     }
     public record SetEnabledRequest(boolean enabled) {}
     public record UpdateUserRequest(
@@ -39,8 +41,9 @@ public final class Dtos {
             @NotBlank @Size(min=2,max=120) String fullName,
             @Size(max=120) String department,
             @NotNull Role role,
-            boolean enabled, String reportingManagerId) {
-        public UpdateUserRequest(String email,String fullName,String department,Role role,boolean enabled){this(email,fullName,department,role,enabled,null);}
+            boolean enabled, String reportingManagerId, Boolean canViewAllDashboard) {
+        public UpdateUserRequest(String email,String fullName,String department,Role role,boolean enabled,String reportingManagerId){this(email,fullName,department,role,enabled,reportingManagerId,null);}
+        public UpdateUserRequest(String email,String fullName,String department,Role role,boolean enabled){this(email,fullName,department,role,enabled,null,null);}
     }
     // Token is returned only when an administrator resets their own System Account password.
     public record ResetPasswordResponse(String temporaryPassword, String token) {}

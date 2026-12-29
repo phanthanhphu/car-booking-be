@@ -175,7 +175,7 @@ class MailTemplateEditorServiceTest {
         fields.put("locationLabel","Location Name");
         fields.put("locationValue","At {location}");
         when(repository.findById("CREATED_USER"))
-            .thenReturn(Optional.of(new MailTemplateCustomization("CREATED_USER",saved)));
+            .thenReturn(Optional.of(new MailTemplateCustomization("CREATED_USER",fields)));
         var preview=editor.preview("CREATED","https://meeting.example.com");
         assertTrue(preview.userHtml().contains(">Subject</div>"));
         assertTrue(preview.userHtml().contains(">Meeting Date</div>"));

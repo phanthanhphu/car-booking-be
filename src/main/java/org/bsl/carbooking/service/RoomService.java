@@ -84,7 +84,7 @@ public class RoomService {
                 && Objects.equals(color, currentRoom.getColor())
                 && RoomColors.storedHex(color);
         if (!RoomColors.valid(color) && !unchangedLegacy)
-            throw AppException.badRequest("ROOM_COLOR_INVALID", "Select a color from the meeting room palette.");
+                throw AppException.badRequest("`ROOM_COLOR_INVALID`", "Select a color from the meeting room palette.");
         boolean taken = currentRoom == null
                 ? rooms.existsByColor(color)
                 : rooms.existsByColorAndIdNot(color, currentRoom.getId());

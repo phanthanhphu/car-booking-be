@@ -12,6 +12,7 @@ import org.springframework.data.mongodb.core.mapping.Document;
 @Document("car_allowance_policies")
 public class AllowancePolicy {
   public record ProvinceZone(String province, int zone) {}
+  public record ZoneRate(int zone, long rate) {}
 
   @Id public String id;
   public String name;
@@ -22,6 +23,7 @@ public class AllowancePolicy {
   public long zone1Rate = 60000L;
   public long zone2Rate = 65000L;
   public long zone3Rate = 80000L;
+  public List<ZoneRate> zoneRates;
   public List<ProvinceZone> provinces;
   @CreatedDate public LocalDateTime createdAt;
   @LastModifiedDate public LocalDateTime updatedAt;

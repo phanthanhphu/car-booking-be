@@ -55,9 +55,9 @@ class MultiplePendingRoomBookingTest {
     @BeforeEach void setup(){
         when(rules.getBusinessStart()).thenReturn(LocalTime.of(7,0));
         when(rules.getBusinessEnd()).thenReturn(LocalTime.of(18,0));
-        when(rules.getMinDurationMinutes()).thenReturn(15);
-        when(rules.getMaxDurationMinutes()).thenReturn(660);
-        when(rules.getMaxAdvanceDays()).thenReturn(90);
+        when(rules.getMinDurationMinutes()).thenReturn(15L);
+        when(rules.getMaxDurationMinutes()).thenReturn(660L);
+        when(rules.getMaxAdvanceDays()).thenReturn(90L);
         when(rooms.findById(anyString())).thenAnswer(inv -> Optional.of(room(inv.getArgument(0))));
         when(locks.tryAcquire(anyString(),any())).thenReturn("lock-token");
         when(bookings.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));

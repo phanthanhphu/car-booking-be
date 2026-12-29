@@ -15,6 +15,8 @@ public class User {
     private String department;
     @org.springframework.data.annotation.Transient private boolean requestApprover;
     public boolean isRequestApprover(){return requestApprover;} public void setRequestApprover(boolean value){requestApprover=value;}
+    private boolean canViewAllDashboard;
+    public boolean isCanViewAllDashboard(){return canViewAllDashboard;} public void setCanViewAllDashboard(boolean value){canViewAllDashboard=value;}
     private String reportingManagerId;
     public String getReportingManagerId(){return reportingManagerId;} public void setReportingManagerId(String value){reportingManagerId=value;}
     private String passwordHash;

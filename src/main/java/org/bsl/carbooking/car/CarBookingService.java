@@ -727,10 +727,12 @@ public class CarBookingService {
     try{to=day.plusDays(7).atStartOfDay();}
     catch(java.time.DateTimeException e){throw AppException.badRequest("INVALID_DATE","Invalid calendar start date.");}
     LocalDateTime now=LocalDateTime.now(clock);
+    boolean viewAll=canManageCars(user)||user.isCanViewAllDashboard();
     return bookings.findByStatusInAndPickupAtLessThanAndReturnAtGreaterThanOrderByPickupAtAscIdAsc(
         SharedCalendarPolicy.STATUSES,to,from).stream()
         .filter(b->SharedCalendarPolicy.visible(b,from,to))
-        .map(this::publishedSnapshot).map(b->SharedCalendarPolicy.entry(b,user,canManageCars(user)||Objects.equals(b.requesterId,user.getId())||designatedManager(b,user),now))
+        .filter(b->viewAll||Objects.equals(b.requesterId,user.getId())||passengerCanTrack(b,user)||designatedManager(b,user))
+        .map(this::publishedSnapshot).map(b->SharedCalendarPolicy.entry(b,user,viewAll||Objects.equals(b.requesterId,user.getId())||designatedManager(b,user),now))
         .toList();
   }
   /** Repair display of older approved bookings with resource IDs but missing snapshots, without writing on GET. */
@@ -779,6 +781,12 @@ public class CarBookingService {
     });
   }
   public List<CarBooking> adminList(User user){requireCarManager(user);return withExpenseTimeline(bookings.findAllByOrderByCreatedAtDesc()).stream().map(DispatchVisibility::internalView).toList();}
+  public List<CarBooking> dashboardList(User user){
+    if(user==null||!user.isEnabled())throw AppException.forbidden("Sign in to view dashboard.");
+    if(canManageCars(user))return adminList(user);
+    if(user.isCanViewAllDashboard())return bookings.findAllByOrderByCreatedAtDesc().stream().map(this::publicBookingView).toList();
+    throw AppException.forbidden("Permission required to view all dashboard bookings.");
+  }
   private static final List<CarBookingStatus> CLOSED = List.of(CarBookingStatus.COMPLETED, CarBookingStatus.UNABLE_TO_ASSIGN, CarBookingStatus.CANCELLED, CarBookingStatus.REJECTED);
   public record DispatchData(List<CarBooking> rows,long closedCount,long pendingApprovalCount,boolean testResetEnabled,Map<String,Boolean> sharedSchedulePermissions,List<DispatchPlanView> pendingJoins,long closedEntries,long completedTrips) {}
   @org.springframework.beans.factory.annotation.Autowired
