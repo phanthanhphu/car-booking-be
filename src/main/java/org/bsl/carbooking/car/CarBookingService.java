@@ -466,7 +466,7 @@ public class CarBookingService {
       if(policy.managerEmailRequired()){
         String authorizedBy=s.approvedById!=null?s.approvedById:s.createdById;
         approver=users.findById(authorizedBy).orElseThrow(()->AppException.forbidden("Schedule creator unavailable. Ask a fleet manager to edit the schedule."));
-        if(!approver.isEnabled()||approver.getRole()==null||!(approver.getRole()==Role.ADMIN||approver.getRole().canReviewDispatch()||approver.isCanManageSchedules()))
+        if(!approver.isEnabled()||approver.getRole()==null||!(s.preApproved||approver.getRole()==Role.ADMIN||approver.getRole().canManageCars()||approver.isCanManageSchedules()))
           throw AppException.forbidden("Schedule management permission required.");
         if(Objects.equals(approver.getId(),owner.getId()))throw AppException.forbidden("You cannot pre-approve your own schedule.");
       }
@@ -479,7 +479,7 @@ public class CarBookingService {
     });
   }
   public synchronized CarBooking createSpecial(CreateRequest req,User actor){
-    return write(()->{requireCarManager(actor);return createInside(req,actor,null,null,null,true);});
+    return write(()->{if(actor==null||!actor.isEnabled()||actor.getRole()!=Role.CAR_DISPATCHER)throw AppException.forbidden("Only Car Dispatcher can create special requests.");return createInside(req,actor,null,null,null,true);});
   }
   private CarBooking createInside(CreateRequest req,User user,RecurringSchedule schedule,String id,User approver){return createInside(req,user,schedule,id,approver,false);}
   private CarBooking createInside(CreateRequest req,User user,RecurringSchedule schedule,String id,User approver,boolean special){return createInside(req,user,schedule,id,approver,special,false);}
@@ -507,7 +507,7 @@ public class CarBookingService {
       log(b,user,"APPROVAL_EXEMPT","Operational dispatch request; demand approval skipped, dispatch plan review required");
       publishApprovalChange();return b;
     }
-    if(special){log(b,user,"SPECIAL_CREATED","Special dispatch request; fleet manager review required after assignment");mail.send(b,"SPECIAL_CREATED",b.requesterEmail,"Special request created","Choose the vehicle and driver, then submit for fleet manager approval.","/car-assignments");return b;}
+    if(special){log(b,user,"SPECIAL_CREATED","Special dispatch request; fleet manager review required after assignment");publishApprovalChange();return b;}
     if(schedule!=null&&!preapproved)log(b,user,"RECURRING_CREATED","Schedule: "+schedule.id);
     if(preapproved){
       log(b,approver,"RECURRING_CREATED","Schedule: "+schedule.id+"; requester: "+user.getId());
