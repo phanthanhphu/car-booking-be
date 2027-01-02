@@ -56,7 +56,7 @@ public class EmployeeDirectoryService {
         return result;
     }
     private boolean accountEligible(User user){return user!=null&&user.isEnabled()&&user.getRole()!=null&&user.getRole()!=Role.VIEWER;}
-    private boolean hasEligibleAccount(String email){return users.findByEmailIgnoreCase(email).map(this::accountEligible).orElse(false);}
+    private boolean accountAllowsAssignment(String email){return users.findByEmailIgnoreCase(email).map(this::accountEligible).orElse(true);}
     private boolean approvalAllowed(User user,Employee e){return RequestApprovalPolicy.allowed(user,e);}
     public boolean canApprove(User user){return accountEligible(user)&&approvalAllowed(user,lookup(user.getEmail()));}
     public record ApprovalChange(List<String> emails,Boolean granted) {}
@@ -66,7 +66,8 @@ public class EmployeeDirectoryService {
         Map<String,Employee> found=new HashMap<>();repo.findAllById(ids).forEach(e->found.put(e.email(),e));
         for(String id:ids)if(!found.containsKey(id)||!found.get(id).active())throw AppException.badRequest("EMPLOYEE_NOT_ACTIVE","Employee is missing or resigned: "+id);
         if(Boolean.TRUE.equals(input.granted())){
-            for(String id:ids)if(!hasEligibleAccount(id))throw AppException.badRequest("APPROVER_ACCOUNT_REQUIRED","An enabled login account with matching email is required: "+id);
+            // Missing accounts inherit the directory grant on first matching login.
+            for(String id:ids)if(!accountAllowsAssignment(id))throw AppException.badRequest("APPROVER_ACCOUNT_REQUIRED","An enabled login account with matching email is required: "+id);
         }
         List<Employee> changed=ids.stream().map(id->found.get(id).withOverride(input.granted()?"ALLOW":"DENY")).toList();
         List<Employee> saved=repo.saveAll(changed);socket.publish("USER_CHANGED");return saved;
@@ -96,8 +97,14 @@ public class EmployeeDirectoryService {
         Map<String,Employee> found=new HashMap<>();if(!emails.isEmpty())repo.findAllById(emails).forEach(e->found.put(e.email(),e));
         for(User u:records){Employee e=found.get(normalize(u.getEmail()));if(e!=null&&e.active()){u.setFullName(e.fullName());u.setDepartment(e.department());}u.setRequestApprover(approvalAllowed(u,e));}
     }
-    private boolean eligible(Employee e){return e.approvalGranted()&&hasEligibleAccount(e.email());}
-    public boolean isSelectableApprover(String email){String id=normalize(email);return !id.isEmpty()&&users.findByEmailIgnoreCase(id).map(this::canApprove).orElse(false);}
+    private boolean eligible(Employee e){return e.approvalGranted()&&accountAllowsAssignment(e.email());}
+    public boolean isSelectableApprover(String email){
+        String id=normalize(email);
+        if(id.isEmpty())return false;
+        // A directory grant can receive requests before first login. Decisions still require canApprove.
+        return users.findByEmailIgnoreCase(id).map(this::canApprove)
+            .orElseGet(()->Optional.ofNullable(lookup(id)).map(Employee::approvalGranted).orElse(false));
+    }
     public void requireManager(String email,User actor){if(!isSelectableApprover(email))throw AppException.badRequest("DIRECTORY_MANAGER_REQUIRED","This person is not currently on the approver list. Please contact Admin for assistance.");if(normalize(actor.getEmail()).equals(normalize(email)))throw AppException.badRequest("SELF_APPROVAL","Requester cannot approve their own request.");}
     public List<Employee> search(String query,User actor){
         String q=normalize(query);if(q.length()>150)return List.of();

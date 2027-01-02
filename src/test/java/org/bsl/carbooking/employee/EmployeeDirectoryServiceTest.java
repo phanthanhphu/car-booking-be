@@ -42,10 +42,10 @@ class EmployeeDirectoryServiceTest {
         when(repo.findById(e.email())).thenReturn(Optional.of(e));when(users.findByEmailIgnoreCase(e.email())).thenReturn(Optional.of(u));
         assertThrows(AppException.class,()->service.requireManager(e.email(),u));assertThrows(AppException.class,()->service.requireManager("absent@youngonevn.com",u));
     }
-    @Test void rejectsMissingDisabledViewerAndUnassignedManager(){
+    @Test void allowsPreassignedEmailButRejectsDisabledViewerAndUnassignedManager(){
         User actor=account("requester@youngonevn.com");Employee employee=new Employee("manager@youngonevn.com","Manager","Manager","BSL","IT").withOverride("ALLOW");
         when(repo.findById(employee.email())).thenReturn(Optional.of(employee));when(users.findByEmailIgnoreCase(employee.email())).thenReturn(Optional.empty());
-        assertThrows(AppException.class,()->service.requireManager(employee.email(),actor));
+        assertDoesNotThrow(()->service.requireManager(employee.email(),actor));
         User manager=account(employee.email());when(users.findByEmailIgnoreCase(employee.email())).thenReturn(Optional.of(manager));
         assertDoesNotThrow(()->service.requireManager(employee.email(),actor));
         manager.setEnabled(false);assertThrows(AppException.class,()->service.requireManager(employee.email(),actor));
@@ -107,12 +107,36 @@ class EmployeeDirectoryServiceTest {
         service.importWorkbook(workbook(row(2,"1","M","Manager","BSL","IT",old.email(),"Y")));
         verify(repo).save(old.withOverride("DENY").withResigned(true));verify(socket).publish("USER_CHANGED");verifyNoInteractions(users);
     }
-    @Test void grantBatchRejectsMissingAccountBeforeWritingAnyPermission(){
+    @Test void grantBatchRejectsDisabledAccountBeforeWritingAnyPermission(){
         Employee a=new Employee("a@youngonevn.com","A","Staff","BSL","IT"),b=new Employee("b@youngonevn.com","B","Manager","BSL","IT");
         when(repo.findAllById(any())).thenReturn(List.of(a,b));when(users.findByEmailIgnoreCase(a.email())).thenReturn(Optional.of(account(a.email())));
-        when(users.findByEmailIgnoreCase(b.email())).thenReturn(Optional.empty());
+        User disabled=account(b.email());disabled.setEnabled(false);
+        when(users.findByEmailIgnoreCase(b.email())).thenReturn(Optional.of(disabled));
         AppException ex=assertThrows(AppException.class,()->service.changeApproval(new EmployeeDirectoryService.ApprovalChange(List.of(a.email(),b.email()),true)));
         assertEquals("APPROVER_ACCOUNT_REQUIRED",ex.getCode());verify(repo,never()).saveAll(any());verifyNoInteractions(socket);
+    }
+    @Test void pendingGrantAppliesOnMatchingLoginOnly(){
+        Employee e=new Employee("pending@youngonevn.com","Pending","Staff","BSL","IT");
+        when(repo.findAllById(any())).thenReturn(List.of(e));
+        when(repo.saveAll(any())).thenAnswer(call -> call.getArgument(0));
+        Employee saved=service.changeApproval(new EmployeeDirectoryService.ApprovalChange(List.of(e.email()),true)).get(0);
+        assertTrue(saved.approvalGranted());
+        when(repo.findById(e.email())).thenReturn(Optional.of(saved));
+        assertTrue(service.isSelectableApprover(e.email()));
+        assertFalse(service.canApprove(null));
+        when(mongo.find(any(Query.class),eq(Employee.class))).thenReturn(List.of(saved));
+        assertEquals(List.of(saved),service.search("",account("other@youngonevn.com")));
+        User user=account("PENDING@youngonevn.com");
+        service.mapAccountProfile(user);
+        assertTrue(user.isRequestApprover());
+        User other=account("other@youngonevn.com");
+        service.mapAccountProfile(other);
+        assertFalse(other.isRequestApprover());
+        when(users.findByEmailIgnoreCase(e.email())).thenReturn(Optional.of(user));
+        assertTrue(service.isSelectableApprover(e.email()));
+        when(repo.findById(e.email())).thenReturn(Optional.of(saved.withOverride("DENY")));
+        service.mapAccountProfile(user);
+        assertFalse(user.isRequestApprover());
     }
     @Test void assignAndRevokeAreExplicitOverrides(){
         Employee old=new Employee("s@youngonevn.com","S","Staff","BSL","IT");when(repo.findAllById(any())).thenReturn(List.of(old));

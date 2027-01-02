@@ -1,6 +1,7 @@
 package org.bsl.carbooking.car;
 
 import org.bsl.carbooking.car.CarDtos.*;
+import org.bsl.carbooking.employee.*;
 import org.bsl.carbooking.exception.AppException;
 import org.bsl.carbooking.model.Role;
 import org.bsl.carbooking.mail.MailConfigService;
@@ -1108,6 +1109,35 @@ class CarBookingServiceTest {
     markDispatchApproved(target);
     service.joinTrip(source.id,new JoinTripRequest(target.id,true,target.pickupAt,target.returnAt,List.of(source.id),true,null,false,Map.of(target.id,1L,source.id,2L)),user("dispatcher","ops@youngonevn.com",Role.CAR_MANAGER));
     assertEquals("target-trip",source.tripId);
+  }
+  @Test void directoryGrantCoversPendingRequestsBeforeAndAfterFirstDomainLogin(){
+    var repo=mock(EmployeeRepository.class);
+    var directory=new EmployeeDirectoryService(repo,users,mock(org.springframework.data.mongodb.core.MongoTemplate.class),mock(org.bsl.carbooking.common.socket.AppSocketPublisher.class));
+    service.configureEmployeeDirectory(directory);
+    var admin=user("admin","admin@youngonevn.com",Role.ADMIN);
+    var first=booking();var second=booking();second.id="b2";
+    var requests=List.of(first,second);
+    var email=first.managerEmail;
+    when(bookings.findByStatusInOrderByCreatedAtDesc(List.of(CarBookingStatus.PENDING_APPROVAL))).thenReturn(requests);
+    var employee=new Employee(email,"Reviewer","Staff","BSL","IT");
+    when(repo.findAllById(any())).thenReturn(List.of(employee));
+    when(repo.saveAll(any())).thenAnswer(call->call.getArgument(0));
+    var granted=directory.changeApproval(new EmployeeDirectoryService.ApprovalChange(List.of(email),true)).get(0);
+    when(repo.findById(email)).thenReturn(Optional.of(granted));
+    assertTrue(service.pendingWithoutApprover(admin).isEmpty());
+    var reviewer=user("new-user",email.toUpperCase(Locale.ROOT),Role.USER);
+    reviewer.setAccountSource(org.bsl.carbooking.model.AccountSource.DOMAIN);
+    when(repo.existsById(email)).thenReturn(true);
+    when(users.findByEmailIgnoreCase(email)).thenReturn(Optional.of(reviewer));
+    directory.registerNewAccount(reviewer);
+    directory.mapAccountProfile(reviewer);
+    assertTrue(reviewer.isRequestApprover());
+    when(bookings.findForManager(eq(reviewer.getId()),anyString())).thenReturn(requests);
+    assertEquals(2,service.managerInbox(reviewer).size());
+    assertTrue(service.pendingWithoutApprover(admin).isEmpty());
+    when(repo.findById(email)).thenReturn(Optional.of(granted.withOverride("DENY")));
+    assertEquals(requests,service.pendingWithoutApprover(admin));
+    assertTrue(service.managerInbox(reviewer).isEmpty());
   }
   @Test void revokedDesignatedManagerCannotApproveRejectOrUseEmailLink(){
     var directory=mock(org.bsl.carbooking.employee.EmployeeDirectoryService.class);service.configureEmployeeDirectory(directory);
